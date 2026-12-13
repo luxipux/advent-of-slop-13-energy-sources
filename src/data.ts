@@ -175,12 +175,11 @@ export const YEARS: number[][] = (() => {
 export const TOTALS: number[] = YEARS.map((row) => row.reduce((a, b) => a + b, 0));
 export const MAX_TOTAL = Math.max(...TOTALS);
 
-/** Moments marked on the river. */
-export const MOMENTS: { year: number; text: string }[] = [
-  { year: 1859, text: 'First commercial oil well, Pennsylvania' },
-  { year: 1882, text: 'Edison lights Manhattan with coal' },
-  { year: 1954, text: 'First nuclear power plant on a grid, Obninsk' },
-  { year: 1973, text: 'Oil crisis' },
-  { year: 2020, text: 'Pandemic: the river shrinks for a year' },
-  { year: 2025, text: 'Solar overtakes wind' },
+/** Moments from history, shown as the race passes them. */
+export const MOMENTS: { year: number; title: string; text: string }[] = [
+  { year: 1859, title: 'The oil age begins', text: 'First commercial oil well, Titusville, Pennsylvania' },
+  { year: 1882, title: 'Power on tap', text: "Edison's coal-fired Pearl Street Station lights Manhattan" },
+  { year: 1954, title: 'The atom joins in', text: 'Obninsk, USSR: the first nuclear plant on a power grid' },
+  { year: 1973, title: 'Oil crisis', text: 'An embargo quadruples the price of oil' },
+  { year: 2020, title: 'The pandemic year', text: 'The world burns 9% less oil than in 2019' },
 ];

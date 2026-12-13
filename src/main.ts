@@ -1,57 +1,114 @@
 import './style.css';
 import { FIRST_YEAR, LAST_YEAR, MAX_TOTAL, MOMENTS, SOURCES, TOTALS, YEARS } from './data';
 
-// ---------------------------------------------------------------------------------------------------------------
-// Data, flattened for the draw loop.
+// The Energy Race: every source of the world's energy as a jet of light, sorted by size, from 1800 to 2025.
 
-const NY = LAST_YEAR - FIRST_YEAR + 1;
 const NS = SOURCES.length;
 const SPAN = LAST_YEAR - FIRST_YEAR;
 
-const VAL = new Float32Array(NY * NS); // power of each source, TW
-const CUM = new Float32Array(NY * NS); // power of the sources under it, TW
-const TOT = new Float32Array(NY);
-for (let y = 0; y < NY; y++) {
-  let c = 0;
-  for (let s = 0; s < NS; s++) {
-    const v = YEARS[y]?.[s] ?? 0;
-    VAL[y * NS + s] = v;
-    CUM[y * NS + s] = c;
-    c += v;
-  }
-  TOT[y] = TOTALS[y] ?? c;
-}
+/** Power of source s at a fractional year, in terawatts. */
+const valueAt = (s: number, t: number): number => {
+  const f = Math.min(SPAN, Math.max(0, t - FIRST_YEAR));
+  const i = Math.min(SPAN - 1, Math.floor(f));
+  const k = f - i;
+  const a = YEARS[i]?.[s] ?? 0;
+  const b = YEARS[i + 1]?.[s] ?? 0;
+  return a + (b - a) * k;
+};
+const totalAt = (t: number): number => {
+  const f = Math.min(SPAN, Math.max(0, t - FIRST_YEAR));
+  const i = Math.min(SPAN - 1, Math.floor(f));
+  const k = f - i;
+  return (TOTALS[i] ?? 0) * (1 - k) + (TOTALS[i + 1] ?? 0) * k;
+};
 
-// How likely a particle is born in a year: thin early years get a little more than their share, so the thread
-// of 1800 still glows.
-const BIRTH = new Float32Array(NY);
-for (let y = 0; y < NY; y++) BIRTH[y] = Math.pow(TOT[y]! / MAX_TOTAL, 0.8);
+// ---------------------------------------------------------------------------------------------------------------
+// Events: overtakes and newcomers found in the data, and moments from history.
 
-const BIRTH_CUM = new Float32Array(NY);
-{
-  let c = 0;
-  for (let y = 0; y < NY; y++) BIRTH_CUM[y] = c += BIRTH[y]!;
-  for (let y = 0; y < NY; y++) BIRTH_CUM[y] = BIRTH_CUM[y]! / c;
-}
+type RaceEvent = {
+  year: number;
+  kind: 'overtake' | 'enter' | 'moment' | 'finale';
+  title: string;
+  text: string;
+  color: string;
+  source: number; // the source that bursts, or -1
+  slow: boolean; // slow the race down around it
+};
 
-// Cumulative weight of each source in each year, for choosing a particle's source. Recomputed when one source
-// is isolated, so it gets more particles.
-const PICK = new Float32Array(NY * NS);
-let isolated = -1;
-function computePick(): void {
-  for (let y = 0; y < NY; y++) {
-    let sum = 0;
-    for (let s = 0; s < NS; s++) {
-      const share = VAL[y * NS + s]! / TOT[y]!;
-      let w = share > 0 ? Math.pow(share, 0.85) : 0;
-      if (isolated === s && share > 0) w *= 6;
-      sum += w;
-      PICK[y * NS + s] = sum;
+const ordinal = (n: number): string => (n === 1 ? 'the biggest' : `number ${n}`);
+
+const EVENTS: RaceEvent[] = (() => {
+  const out: RaceEvent[] = [];
+  let prev: number[] = [];
+  const entering: number[] = [];
+  for (let y = 0; y <= SPAN; y++) {
+    const row = YEARS[y]!;
+    const tot = TOTALS[y]!;
+    const order = row
+      .map((v, s) => [v, s] as const)
+      .filter(([v]) => v > 0)
+      .sort((a, b) => b[0] - a[0])
+      .map(([, s]) => s);
+    if (y > 0) {
+      entering.length = 0;
+      order.forEach((s, i) => {
+        const pi = prev.indexOf(s);
+        if (pi < 0) {
+          entering.push(s);
+          return;
+        }
+        if (pi <= i) return;
+        const passed = prev.slice(i, pi).filter((o) => order.indexOf(o) > i);
+        const o = passed[passed.length - 1];
+        if (o === undefined) return;
+        const share = row[s]! / tot;
+        out.push({
+          year: FIRST_YEAR + y,
+          kind: 'overtake',
+          title: `${SOURCES[s]!.name} overtakes ${SOURCES[o]!.name.toLowerCase()}`,
+          text:
+            i === 0
+              ? `${SOURCES[s]!.name} is now the world's biggest source of energy`
+              : `${SOURCES[s]!.name} is now ${ordinal(i + 1)}, with ${(share * 100).toFixed(share < 0.1 ? 1 : 0)}% of the world's energy`,
+          color: SOURCES[s]!.color,
+          source: s,
+          slow: share > 0.004,
+        });
+      });
+      if (entering.length > 0) {
+        const names = entering.map((s) => SOURCES[s]!.name);
+        out.push({
+          year: FIRST_YEAR + y,
+          kind: 'enter',
+          title: `New in the race: ${names.join(', ').replace(/, ([^,]*)$/, ' and $1')}`,
+          text: entering.map((s) => SOURCES[s]!.note).join(' · '),
+          color: SOURCES[entering[0]!]!.color,
+          source: entering[0]!,
+          slow: false,
+        });
+      }
     }
-    for (let s = 0; s < NS; s++) PICK[y * NS + s] = PICK[y * NS + s]! / (sum || 1);
+    prev = order;
   }
-}
-computePick();
+  for (const m of MOMENTS) {
+    out.push({ year: m.year, kind: 'moment', title: m.title, text: m.text, color: '#ffd23f', source: -1, slow: true });
+  }
+  const solar = SOURCES.findIndex((s) => s.key === 'solar');
+  const first = TOTALS[0]!;
+  const last = TOTALS[SPAN]!;
+  out.push({
+    year: LAST_YEAR,
+    kind: 'finale',
+    title: `${last.toFixed(1)} terawatts: ${Math.round(last / first)} times the world of 1800`,
+    text: `Solar grew ${Math.round(valueAt(solar, LAST_YEAR) / valueAt(solar, LAST_YEAR - 10))}× in ten years. The race is not over.`,
+    color: '#ffd23f',
+    source: solar,
+    slow: false,
+  });
+  // Two events in the same year: the overtake or moment first, and a newcomer after.
+  out.sort((a, b) => a.year - b.year || (a.kind === 'enter' ? 1 : 0) - (b.kind === 'enter' ? 1 : 0));
+  return out;
+})();
 
 // ---------------------------------------------------------------------------------------------------------------
 // Page.
@@ -62,28 +119,24 @@ if (app === null) throw new Error('Missing #app in index.html');
 app.innerHTML = `
   <canvas id="bg"></canvas>
   <canvas id="fx"></canvas>
-  <div id="stage"></div>
+  <canvas id="ui"></canvas>
   <header>
     <div class="kicker">World energy, ${FIRST_YEAR} → ${LAST_YEAR}</div>
-    <h1>The River <em>of</em> Watts</h1>
-    <p class="sub">Every grain of light is power the world used. The river is as wide as the terawatts burning that
-    year; the colours say where they came from.</p>
+    <h1>The Energy <em>Race</em></h1>
+    <p class="sub">Every jet of light is one source of the world's power, as tall as the terawatts it gave that year.</p>
   </header>
-  <div id="cursor"></div>
-  <div id="readout">
-    <div class="year"></div>
-    <div class="tw"></div>
+  <div id="clock">
+    <div class="year">${FIRST_YEAR}</div>
+    <div class="total"></div>
     <div class="bulbs"></div>
-    <div class="moment"></div>
-    <ul></ul>
   </div>
-  <div id="caption"></div>
-  <div class="tools">
-    <button id="replay" type="button">↺ Replay</button>
-    <a href="https://ourworldindata.org/energy-production-consumption" target="_blank" rel="noopener">Data</a>
-    <div class="credit">Our World in Data · Smil (2017) · Energy Institute (2025)</div>
+  <div id="caption"><div class="title"></div><div class="text"></div></div>
+  <div id="timeline">
+    <button id="play" type="button" aria-label="Pause">❚❚</button>
+    <button id="scale" type="button" title="Switch between a linear and a logarithmic scale">Linear</button>
+    <div id="strip"><canvas></canvas><div class="head"></div></div>
   </div>
-  <nav class="legend"></nav>
+  <a class="data" href="https://ourworldindata.org/energy-production-consumption" target="_blank" rel="noopener">Data: Our World in Data</a>
 `;
 
 const $ = <T extends HTMLElement>(sel: string): T => {
@@ -94,308 +147,30 @@ const $ = <T extends HTMLElement>(sel: string): T => {
 
 const bg = $<HTMLCanvasElement>('#bg');
 const fx = $<HTMLCanvasElement>('#fx');
-const stage = $<HTMLDivElement>('#stage');
-const cursorEl = $<HTMLDivElement>('#cursor');
-const readout = $<HTMLDivElement>('#readout');
-const caption = $<HTMLDivElement>('#caption');
-const legend = $<HTMLElement>('nav.legend');
+const ui = $<HTMLCanvasElement>('#ui');
 const header = $<HTMLElement>('header');
-const tools = $<HTMLElement>('.tools');
+const clock = $<HTMLDivElement>('#clock');
+const cYear = $<HTMLDivElement>('#clock .year');
+const cTotal = $<HTMLDivElement>('#clock .total');
+const cBulbs = $<HTMLDivElement>('#clock .bulbs');
+const caption = $<HTMLDivElement>('#caption');
+const capTitle = $<HTMLDivElement>('#caption .title');
+const capText = $<HTMLDivElement>('#caption .text');
+const playBtn = $<HTMLButtonElement>('#play');
+const scaleBtn = $<HTMLButtonElement>('#scale');
+const strip = $<HTMLDivElement>('#strip');
+const stripCanvas = $<HTMLCanvasElement>('#strip canvas');
+const stripHead = $<HTMLDivElement>('#strip .head');
 
-const bgc = bg.getContext('2d');
-const fxc = fx.getContext('2d');
-if (bgc === null || fxc === null) throw new Error('No 2D canvas');
-
-const rYear = readout.querySelector<HTMLElement>('.year')!;
-const rTw = readout.querySelector<HTMLElement>('.tw')!;
-const rBulbs = readout.querySelector<HTMLElement>('.bulbs')!;
-const rMoment = readout.querySelector<HTMLElement>('.moment')!;
-const rList = readout.querySelector<HTMLElement>('ul')!;
-
-const rows = SOURCES.map((src) => {
-  const li = document.createElement('li');
-  li.innerHTML = `<i style="color:${src.color}"></i><span>${src.name}</span><span></span><span></span>`;
-  const spans = li.querySelectorAll('span');
-  return { li, tw: spans[1]!, pct: spans[2]! };
-});
-
-const chips = SOURCES.map((src, s) => {
-  const b = document.createElement('button');
-  b.type = 'button';
-  b.title = src.note;
-  b.innerHTML = `<i style="color:${src.color}"></i>${src.name}`;
-  b.addEventListener('click', () => {
-    isolated = isolated === s ? -1 : s;
-    computePick();
-    legend.classList.toggle('iso', isolated >= 0);
-    chips.forEach((c, i) => c.classList.toggle('on', i === isolated));
-    staticDirty = true;
-    showReadout(cursorU);
-  });
-  legend.append(b);
-  return b;
-});
-
-// ---------------------------------------------------------------------------------------------------------------
-// Layout: where the river runs on screen. Time runs along `u` (0 = 1800, 1 = 2025).
-
-let W = 0;
-let H = 0;
-let DPR = 1;
-let vertical = false;
-let t0 = 0; // screen position of 1800 along the time axis
-let t1 = 0; // and of 2025
-let crossMid = 0; // middle of the river across it
-let crossScale = 0; // pixels per terawatt
-let meander = 0;
-
-function layout(): void {
-  W = window.innerWidth;
-  H = window.innerHeight;
-  DPR = Math.min(2, window.devicePixelRatio || 1);
-  vertical = H > W * 1.1;
-  document.body.classList.toggle('vertical', vertical);
-  for (const c of [bg, fx]) {
-    c.width = Math.round(W * DPR);
-    c.height = Math.round(H * DPR);
-  }
-  const legendH = legend.getBoundingClientRect().height + 30;
-  const hb = header.getBoundingClientRect();
-  if (vertical) {
-    readout.style.top = `${hb.bottom + 10}px`;
-    readout.style.left = '12px';
-    readout.style.width = '';
-    readout.classList.remove('narrow');
-    t0 = hb.bottom + 10 + readout.offsetHeight + 36;
-    t1 = H - legendH - 24;
-    crossMid = W / 2;
-    crossScale = (W * 0.84) / MAX_TOTAL;
-    meander = W * 0.035;
-  } else {
-    t0 = Math.max(48, W * 0.06);
-    t1 = W - Math.max(40, W * 0.05);
-    // The readout sits in the band right of the title, above the river.
-    const tb = tools.getBoundingClientRect();
-    const rightGap = W - tb.right;
-    readout.style.width = `${Math.min(700, Math.max(300, W - hb.right - rightGap - 32))}px`;
-    readout.classList.toggle('narrow', readout.offsetWidth < 600);
-    readout.style.left = `${W - rightGap - readout.offsetWidth}px`;
-    readout.style.top = `${tb.bottom + 14}px`;
-    const top = Math.min(Math.max(hb.bottom, readout.getBoundingClientRect().bottom) + 14, H * 0.4);
-    const bottom = H - legendH - 62;
-    crossMid = (top + bottom) / 2 + (bottom - top) * 0.08;
-    crossScale = ((bottom - top) * 0.9) / MAX_TOTAL;
-    meander = (bottom - top) * 0.04;
-  }
-  staticDirty = true;
-  resetParticles();
-}
-
-/** Centre line of the river across it, at time `u`. It bends gently, like a river, and calms toward the delta. */
-const centre = (u: number): number => crossMid + meander * Math.sin(u * Math.PI * 2.3 + 0.7) * (1 - 0.75 * u);
-const along = (u: number): number => t0 + u * (t1 - t0);
-
-/** Screen point for time `u` and a position `c` across the river, in terawatts from its middle. */
-function point(u: number, c: number, out: { x: number; y: number }): void {
-  const a = along(u);
-  const b = centre(u) + (vertical ? c : -c) * crossScale;
-  if (vertical) {
-    out.x = b;
-    out.y = a;
-  } else {
-    out.x = a;
-    out.y = b;
-  }
-}
-
-// ---------------------------------------------------------------------------------------------------------------
-// Background layer: night sky, the faint body of the river, the years and the marked moments.
-
-let staticDirty = true;
-const stars: { x: number; y: number; r: number; a: number }[] = [];
-{
-  let seed = 7;
-  const rand = (): number => {
-    seed = (seed * 16807) % 2147483647;
-    return seed / 2147483647;
-  };
-  for (let i = 0; i < 260; i++) stars.push({ x: rand(), y: rand(), r: rand() * 1.1 + 0.2, a: rand() * 0.5 + 0.1 });
-}
-
-function drawStatic(reveal: number): void {
-  const c = bgc!;
-  c.setTransform(DPR, 0, 0, DPR, 0, 0);
-  c.globalCompositeOperation = 'source-over';
-  const g = c.createRadialGradient(W * 0.7, H * 0.55, 0, W * 0.7, H * 0.55, Math.max(W, H) * 0.8);
-  g.addColorStop(0, '#0d1024');
-  g.addColorStop(1, '#03040a');
-  c.fillStyle = g;
-  c.fillRect(0, 0, W, H);
-  for (const s of stars) {
-    c.fillStyle = `rgba(200,210,255,${s.a * 0.6})`;
-    c.beginPath();
-    c.arc(s.x * W, s.y * H, s.r, 0, Math.PI * 2);
-    c.fill();
-  }
-
-  const yMax = Math.floor(reveal * SPAN);
-  const p = { x: 0, y: 0 };
-
-  // Body of the river, one lane per source.
-  c.globalCompositeOperation = 'lighter';
-  for (let s = 0; s < NS; s++) {
-    const src = SOURCES[s]!;
-    const alpha = isolated < 0 ? 0.13 : isolated === s ? 0.34 : 0.035;
-    c.fillStyle = hexA(src.color, alpha);
-    c.beginPath();
-    for (let y = 0; y <= yMax; y++) {
-      const u = y / SPAN;
-      point(u, CUM[y * NS + s]! - TOT[y]! / 2, p);
-      if (y === 0) c.moveTo(p.x, p.y);
-      else c.lineTo(p.x, p.y);
-    }
-    for (let y = yMax; y >= 0; y--) {
-      const u = y / SPAN;
-      point(u, CUM[y * NS + s]! + VAL[y * NS + s]! - TOT[y]! / 2, p);
-      c.lineTo(p.x, p.y);
-    }
-    c.closePath();
-    c.fill();
-  }
-
-  // Banks of the river.
-  c.globalCompositeOperation = 'source-over';
-  c.strokeStyle = 'rgba(220,228,255,0.22)';
-  c.lineWidth = 1;
-  for (const side of [-1, 1]) {
-    c.beginPath();
-    for (let y = 0; y <= yMax; y++) {
-      point(y / SPAN, (side * TOT[y]!) / 2, p);
-      if (y === 0) c.moveTo(p.x, p.y);
-      else c.lineTo(p.x, p.y);
-    }
-    c.stroke();
-  }
-
-  // Years along the river.
-  c.font = `500 11px 'Inter Tight', system-ui, sans-serif`;
-  c.fillStyle = 'rgba(160,168,210,0.75)';
-  c.strokeStyle = 'rgba(160,168,210,0.12)';
-  const ticks = [1800, 1850, 1900, 1950, 2000, 2025];
-  for (const year of ticks) {
-    const u = (year - FIRST_YEAR) / SPAN;
-    const a = along(u);
-    if (vertical) {
-      const x = 12;
-      c.textAlign = 'left';
-      c.textBaseline = 'middle';
-      c.fillText(String(year), x, a);
-      c.beginPath();
-      c.moveTo(x + 34, a);
-      c.lineTo(W - 12, a);
-      c.setLineDash([2, 6]);
-      c.stroke();
-      c.setLineDash([]);
-    } else {
-      const y = H - legend.getBoundingClientRect().height - 58;
-      c.textAlign = 'center';
-      c.textBaseline = 'top';
-      c.fillText(String(year), a, y + 6);
-      c.beginPath();
-      c.moveTo(a, crossMid - MAX_TOTAL * crossScale * 0.62);
-      c.lineTo(a, y);
-      c.setLineDash([2, 6]);
-      c.stroke();
-      c.setLineDash([]);
-    }
-  }
-
-  // Scale: how wide 5 terawatts is.
-  {
-    const len = 5 * crossScale;
-    c.strokeStyle = 'rgba(220,228,255,0.55)';
-    c.fillStyle = 'rgba(220,228,255,0.7)';
-    c.lineWidth = 1;
-    c.beginPath();
-    if (vertical) {
-      const y = t0 - 18;
-      const x = W - 16 - len;
-      c.moveTo(x, y - 4);
-      c.lineTo(x, y);
-      c.lineTo(x + len, y);
-      c.lineTo(x + len, y - 4);
-      c.stroke();
-      c.textAlign = 'right';
-      c.textBaseline = 'bottom';
-      c.fillText('5 TW', x - 6, y + 4);
-    } else {
-      const x = t0 - 22;
-      const y = crossMid + len / 2;
-      c.moveTo(x + 4, y);
-      c.lineTo(x, y);
-      c.lineTo(x, y - len);
-      c.lineTo(x + 4, y - len);
-      c.stroke();
-      c.save();
-      c.translate(x - 6, y - len / 2);
-      c.rotate(-Math.PI / 2);
-      c.textAlign = 'center';
-      c.textBaseline = 'bottom';
-      c.fillText('5 TW', 0, 0);
-      c.restore();
-    }
-  }
-
-  // Marked moments, as small beacons on the bank.
-  for (const m of MOMENTS) {
-    if (m.year === LAST_YEAR) continue;
-    const y = m.year - FIRST_YEAR;
-    if (y > yMax) continue;
-    const u = y / SPAN;
-    point(u, TOT[y]! / 2, p);
-    const q = { x: 0, y: 0 };
-    point(u, TOT[y]! / 2 + 22 / crossScale, q);
-    c.strokeStyle = 'rgba(255,210,63,0.5)';
-    c.beginPath();
-    c.moveTo(p.x, p.y);
-    c.lineTo(q.x, q.y);
-    c.stroke();
-    c.fillStyle = '#ffd23f';
-    c.shadowColor = '#ffd23f';
-    c.shadowBlur = 10;
-    c.beginPath();
-    c.arc(q.x, q.y, 2.6, 0, Math.PI * 2);
-    c.fill();
-    c.shadowBlur = 0;
-    c.fillStyle = 'rgba(255,210,63,0.85)';
-    c.font = `500 10.5px 'Inter Tight', system-ui, sans-serif`;
-    if (vertical) {
-      const label = String(m.year);
-      const right = q.x + 7 + c.measureText(label).width < W - 6;
-      c.textAlign = right ? 'left' : 'right';
-      c.textBaseline = right ? 'middle' : 'bottom';
-      c.fillText(label, right ? q.x + 7 : q.x - 4, right ? q.y : q.y - 5);
-    } else {
-      c.textAlign = 'center';
-      c.textBaseline = 'bottom';
-      c.fillText(String(m.year), q.x, q.y - 6);
-    }
-  }
-
-  // The glowing front of the river while it is being drawn.
-  if (reveal < 1) {
-    const y = yMax;
-    point(y / SPAN, 0, p);
-    const r = Math.max(30, TOT[y]! * crossScale * 0.9);
-    const gl = c.createRadialGradient(p.x, p.y, 0, p.x, p.y, r);
-    gl.addColorStop(0, 'rgba(255,240,210,0.35)');
-    gl.addColorStop(1, 'rgba(255,240,210,0)');
-    c.globalCompositeOperation = 'lighter';
-    c.fillStyle = gl;
-    c.fillRect(p.x - r, p.y - r, r * 2, r * 2);
-    c.globalCompositeOperation = 'source-over';
-  }
-}
+const ctx = (c: HTMLCanvasElement): CanvasRenderingContext2D => {
+  const x = c.getContext('2d');
+  if (x === null) throw new Error('No 2D canvas');
+  return x;
+};
+const bgc = ctx(bg);
+const fxc = ctx(fx);
+const uic = ctx(ui);
+const stc = ctx(stripCanvas);
 
 const hexA = (hex: string, a: number): string => {
   const n = parseInt(hex.slice(1), 16);
@@ -403,89 +178,263 @@ const hexA = (hex: string, a: number): string => {
 };
 
 // ---------------------------------------------------------------------------------------------------------------
-// Particles: short-lived grains of light that drift down the river in their source's lane.
+// Layout. In landscape the jets rise from the floor; on a tall screen they run across, one row each.
 
-let N = 0;
-let pu = new Float32Array(0); // time along the river
-let pv = new Float32Array(0); // position across its lane, 0 to 1
-let ps = new Uint8Array(0); // source
-let pl = new Float32Array(0); // age, seconds
-let pm = new Float32Array(0); // lifetime, seconds
-let pk = new Float32Array(0); // speed, u per second
-let px = new Float32Array(0); // last screen position
-let py = new Float32Array(0);
-let pw = new Float32Array(0); // brightness
-let prevLive = 0; // particles active last frame
+let W = 0;
+let H = 0;
+let DPR = 1;
+let tall = false;
+let areaA = 0; // start of the area the columns or rows share (x in landscape, y on a tall screen)
+let areaB = 0;
+let base = 0; // where the jets start (y of the floor in landscape, x of the left edge on a tall screen)
+let maxLen = 0; // longest jet, pixels
+let slotMax = 0; // largest slot per source, pixels
 
-function resetParticles(): void {
-  const area = W * H;
-  N = Math.round(Math.min(9000, Math.max(2200, area / 170)));
-  pu = new Float32Array(N);
-  pv = new Float32Array(N);
-  ps = new Uint8Array(N);
-  pl = new Float32Array(N);
-  pm = new Float32Array(N);
-  pk = new Float32Array(N);
-  px = new Float32Array(N);
-  py = new Float32Array(N);
-  pw = new Float32Array(N);
-  for (let i = 0; i < N; i++) {
-    spawn(i);
-    pl[i] = Math.random() * pm[i]!;
+function layout(): void {
+  W = window.innerWidth;
+  H = window.innerHeight;
+  DPR = Math.min(2, window.devicePixelRatio || 1);
+  tall = H > W * 1.1;
+  document.body.classList.toggle('tall', tall);
+  for (const c of [bg, fx, ui]) {
+    c.width = Math.round(W * DPR);
+    c.height = Math.round(H * DPR);
   }
-  prevLive = reveal >= 1 ? N : 0;
-  fxc!.setTransform(1, 0, 0, 1, 0, 0);
-  fxc!.clearRect(0, 0, fx.width, fx.height);
+  const sr = strip.getBoundingClientRect();
+  stripCanvas.width = Math.round(sr.width * DPR);
+  stripCanvas.height = Math.round(sr.height * DPR);
+  const tl = $<HTMLDivElement>('#timeline').getBoundingClientRect();
+  const hb = header.getBoundingClientRect();
+  if (tall) {
+    const cb = clock.getBoundingClientRect();
+    areaA = Math.max(hb.bottom, cb.bottom) + 34;
+    areaB = tl.top - 16;
+    base = 16;
+    maxLen = W - 16 - 96;
+    slotMax = 66;
+  } else {
+    areaA = Math.max(40, W * 0.07);
+    areaB = W - Math.max(40, W * 0.07);
+    base = tl.top - 56;
+    // The biggest jet stands at the left, under the title: its label must clear the title.
+    maxLen = base - Math.max(hb.bottom + 72, H * 0.3);
+    slotMax = 150;
+  }
+  drawBackground();
+  drawStrip();
+  resetParticles();
 }
 
+function drawBackground(): void {
+  const c = bgc;
+  c.setTransform(DPR, 0, 0, DPR, 0, 0);
+  const g = c.createRadialGradient(W * 0.5, H * 0.85, 0, W * 0.5, H * 0.85, Math.max(W, H) * 0.9);
+  g.addColorStop(0, '#11142b');
+  g.addColorStop(1, '#03040a');
+  c.fillStyle = g;
+  c.fillRect(0, 0, W, H);
+  let seed = 11;
+  const rand = (): number => {
+    seed = (seed * 16807) % 2147483647;
+    return seed / 2147483647;
+  };
+  for (let i = 0; i < 240; i++) {
+    c.fillStyle = `rgba(200,210,255,${(rand() * 0.5 + 0.08) * 0.6})`;
+    c.beginPath();
+    c.arc(rand() * W, rand() * H, rand() * 1.1 + 0.2, 0, Math.PI * 2);
+    c.fill();
+  }
+}
+
+/** The whole river of 225 years, small, as the timeline. */
+function drawStrip(): void {
+  const c = stc;
+  const w = stripCanvas.width / DPR;
+  const h = stripCanvas.height / DPR;
+  c.setTransform(DPR, 0, 0, DPR, 0, 0);
+  c.clearRect(0, 0, w, h);
+  const mid = h / 2;
+  const scale = (h * 0.9) / MAX_TOTAL;
+  c.globalCompositeOperation = 'lighter';
+  for (let s = 0; s < NS; s++) {
+    c.fillStyle = hexA(SOURCES[s]!.color, 0.55);
+    c.beginPath();
+    for (let y = 0; y <= SPAN; y++) {
+      let under = 0;
+      for (let k = 0; k < s; k++) under += YEARS[y]![k]!;
+      const x = (y / SPAN) * w;
+      const py = mid + (TOTALS[y]! / 2 - under) * scale;
+      if (y === 0) c.moveTo(x, py);
+      else c.lineTo(x, py);
+    }
+    for (let y = SPAN; y >= 0; y--) {
+      let under = 0;
+      for (let k = 0; k <= s; k++) under += YEARS[y]![k]!;
+      c.lineTo((y / SPAN) * w, mid + (TOTALS[y]! / 2 - under) * scale);
+    }
+    c.closePath();
+    c.fill();
+  }
+  c.globalCompositeOperation = 'source-over';
+  c.font = `500 10px 'Inter Tight', system-ui, sans-serif`;
+  c.fillStyle = 'rgba(170,178,220,0.7)';
+  c.textBaseline = 'top';
+  for (const y of [1800, 1850, 1900, 1950, 2000]) {
+    const x = ((y - FIRST_YEAR) / SPAN) * w;
+    c.textAlign = y === 1800 ? 'left' : 'center';
+    c.fillText(String(y), x + (y === 1800 ? 2 : 0), 2);
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Race state.
+
+let t = FIRST_YEAR; // current year, fractional
+let playing = true;
+let axisMax = 1; // terawatts at the top of the jets, eased so the zoom-out is smooth
+let logScale = false;
+let logMix = 0; // 0 linear, 1 logarithmic, eased between
+const DECADES = 4; // a logarithmic scale shows four powers of ten below the top
+
+/** Length of a jet of v terawatts, as a share of the longest. */
+const share = (v: number): number => {
+  const lin = v / axisMax;
+  if (logMix <= 0) return lin;
+  const lg = v > 0 ? Math.max(0, 1 + Math.log10(v / axisMax) / DECADES) : 0;
+  return lin + (lg - lin) * logMix;
+};
+const pos = new Float32Array(NS).fill(-1); // shown slot of each source, eased toward its rank
+const alive = new Float32Array(NS); // 0 to 1, fades a source in when it joins
+const val = new Float32Array(NS);
+let active = 1; // sources in the race now, eased, for the slot size
+let rankOf = new Int8Array(NS);
+
+function updateRace(dt: number, snap: boolean): void {
+  let n = 0;
+  let top = 0;
+  for (let s = 0; s < NS; s++) {
+    val[s] = valueAt(s, t);
+    top = Math.max(top, val[s]!);
+  }
+  const order = SOURCES.map((_, s) => s).sort((a, b) => val[b]! - val[a]!);
+  rankOf = new Int8Array(NS);
+  order.forEach((s, i) => {
+    rankOf[s] = i;
+    if (val[s]! > 0) n++;
+  });
+  const k = snap ? 1 : 1 - Math.exp(-dt * 7);
+  for (let s = 0; s < NS; s++) {
+    const on = val[s]! > 0 ? 1 : 0;
+    if (pos[s]! < 0 || snap) pos[s] = rankOf[s]!;
+    else pos[s] = pos[s]! + (rankOf[s]! - pos[s]!) * k;
+    alive[s] = snap ? on : alive[s]! + (on - alive[s]!) * (1 - Math.exp(-dt * 4));
+  }
+  active = snap ? n : active + (n - active) * (1 - Math.exp(-dt * 3));
+  const lt = logScale ? 1 : 0;
+  logMix = snap ? lt : logMix + (lt - logMix) * (1 - Math.exp(-dt * 4));
+  if (Math.abs(logMix - lt) < 0.001) logMix = lt;
+  const target = top * 1.08;
+  axisMax = snap ? target : axisMax + (target - axisMax) * (1 - Math.exp(-dt * 3));
+}
+
+type Geo = { a: number; len: number; thick: number; slot: number };
+const geo: Geo[] = SOURCES.map(() => ({ a: 0, len: 0, thick: 0, slot: 0 }));
+
+/** Where each jet is now: its centre across the slots, its length and thickness. */
+function updateGeometry(): void {
+  const slot = Math.min(slotMax, (areaB - areaA) / Math.max(1, active));
+  const group = slot * Math.max(1, active);
+  const start = tall ? areaA : (areaA + areaB) / 2 - group / 2;
+  for (let s = 0; s < NS; s++) {
+    const g = geo[s]!;
+    g.slot = slot;
+    g.a = start + (pos[s]! + 0.5) * slot;
+    g.len = share(val[s]!) * maxLen;
+    g.thick = tall ? Math.min(26, slot * 0.42) : Math.min(64, slot * 0.46);
+  }
+}
+
+/** Screen point at distance d along jet s and offset o (-0.5 to 0.5) across it. */
+function jetPoint(s: number, d: number, o: number, out: { x: number; y: number }): void {
+  const g = geo[s]!;
+  if (tall) {
+    out.x = base + d;
+    out.y = g.a + o * g.thick;
+  } else {
+    out.x = g.a + o * g.thick;
+    out.y = base - d;
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Jet particles: grains of light that run from the floor to the tip of their source's jet.
+
+let N = 0;
+let ps = new Uint8Array(0);
+let pd = new Float32Array(0); // distance along the jet, as a share of its length
+let po = new Float32Array(0); // offset across it
+let pv = new Float32Array(0); // speed, pixels per second
+let pph = new Float32Array(0); // phase of the flicker, and the grain's dither between brightness steps
+let px = new Float32Array(0);
+let py = new Float32Array(0);
 const tmp = { x: 0, y: 0 };
 
-function spawn(i: number): void {
-  let u = 0;
-  let y = 0;
-  for (let k = 0; k < 24; k++) {
-    u = Math.random() * reveal;
-    y = Math.round(u * SPAN);
-    if (Math.random() < BIRTH[y]!) break;
+function resetParticles(): void {
+  N = Math.round(Math.min(5000, Math.max(1600, (W * H) / 260)));
+  ps = new Uint8Array(N);
+  pd = new Float32Array(N);
+  po = new Float32Array(N);
+  pv = new Float32Array(N);
+  pph = new Float32Array(N);
+  px = new Float32Array(N);
+  py = new Float32Array(N);
+  updateRace(0, true);
+  updateGeometry();
+  for (let i = 0; i < N; i++) {
+    spawn(i);
+    pd[i] = Math.random();
+    jetPoint(ps[i]!, pd[i]! * geo[ps[i]!]!.len, po[i]!, tmp);
+    px[i] = tmp.x;
+    py[i] = tmp.y;
   }
-  const r = Math.random();
+  fxc.setTransform(1, 0, 0, 1, 0, 0);
+  fxc.clearRect(0, 0, fx.width, fx.height);
+}
+
+const weight = new Float32Array(NS);
+
+function spawn(i: number): void {
+  let sum = 0;
+  for (let s = 0; s < NS; s++) {
+    const g = geo[s]!;
+    weight[s] = val[s]! > 0 ? (g.len + 6) * (g.thick + 4) : 0;
+    sum += weight[s]!;
+  }
+  let r = Math.random() * sum;
   let s = 0;
-  while (s < NS - 1 && PICK[y * NS + s]! < r) s++;
-  pu[i] = u;
-  pv[i] = 0.04 + Math.random() * 0.92;
+  while (s < NS - 1 && r > weight[s]!) {
+    r -= weight[s]!;
+    s++;
+  }
   ps[i] = s;
-  pl[i] = 0;
-  pm[i] = 1.4 + Math.random() * 2.6;
-  pk[i] = (0.022 + Math.random() * 0.03) * (vertical ? 1.25 : 1);
-  pw[i] = 0.55 + Math.random() * 0.45;
-  place(i);
+  pd[i] = 0;
+  // More grains near the middle of the jet than at its edges.
+  po[i] = (Math.random() + Math.random() + Math.random()) / 3 - 0.5;
+  pv[i] = 90 + Math.random() * 170;
+  pph[i] = Math.random() * Math.PI * 2;
+  jetPoint(s, 0, po[i]!, tmp);
   px[i] = tmp.x;
   py[i] = tmp.y;
 }
 
-/** Screen position of particle i, in tmp. */
-function place(i: number): void {
-  const u = pu[i]!;
-  const f = u * SPAN;
-  const y0 = Math.min(NY - 2, Math.floor(f));
-  const t = f - y0;
-  const s = ps[i]!;
-  const a = y0 * NS + s;
-  const b = a + NS;
-  const cum = CUM[a]! + (CUM[b]! - CUM[a]!) * t;
-  const val = VAL[a]! + (VAL[b]! - VAL[a]!) * t;
-  const tot = TOT[y0]! + (TOT[y0 + 1]! - TOT[y0]!) * t;
-  point(u, cum + pv[i]! * val - tot / 2, tmp);
-}
+const LEVELS = 8;
+let clockTime = 0;
 
-// Paths for one frame, one per source and brightness step, so the canvas strokes 40 paths, not 9000 lines.
-const LEVELS = 4;
-
-function drawParticles(dt: number): void {
-  const c = fxc!;
+function drawJets(dt: number): void {
+  const c = fxc;
   c.setTransform(DPR, 0, 0, DPR, 0, 0);
   c.globalCompositeOperation = 'destination-out';
-  c.fillStyle = `rgba(0,0,0,${Math.min(1, dt * 9)})`;
+  c.fillStyle = `rgba(0,0,0,${Math.min(1, dt * 10)})`;
   c.fillRect(0, 0, W, H);
   c.globalCompositeOperation = 'lighter';
   c.lineCap = 'round';
@@ -493,174 +442,348 @@ function drawParticles(dt: number): void {
   const paths: Path2D[] = [];
   for (let k = 0; k < NS * LEVELS; k++) paths.push(new Path2D());
 
-  const live = Math.ceil(N * BIRTH_CUM[Math.min(NY - 1, Math.round(reveal * SPAN))]!);
-  // Particles that just joined the growing river start fresh somewhere along it.
-  for (let i = prevLive; i < live; i++) {
-    spawn(i);
-    pl[i] = Math.random() * pm[i]! * 0.5;
-  }
-  prevLive = live;
-  for (let i = 0; i < live; i++) {
-    pl[i] = pl[i]! + dt;
-    pu[i] = pu[i]! + pk[i]! * dt;
-    if (pl[i]! >= pm[i]! || pu[i]! > reveal || pu[i]! >= 1) {
+  for (let i = 0; i < N; i++) {
+    const s = ps[i]!;
+    const g = geo[s]!;
+    const len = Math.max(2, g.len);
+    pd[i] = pd[i]! + (pv[i]! * dt) / len;
+    if (pd[i]! >= 1 || val[s]! <= 0) {
       spawn(i);
       continue;
     }
-    place(i);
-    const life = pl[i]! / pm[i]!;
-    const bright = Math.sin(life * Math.PI) * pw[i]!;
-    const level = Math.min(LEVELS - 1, Math.floor(bright * LEVELS));
-    const path = paths[ps[i]! * LEVELS + level]!;
+    const d = pd[i]!;
+    // Flames: grains sway and the jet narrows toward its tip.
+    const sway = Math.sin(clockTime * 5 + pph[i]! + d * 6) * 0.08 * d;
+    jetPoint(s, d * len, po[i]! * (1 - 0.45 * d * d) + sway, tmp);
+    const fadeIn = Math.min(1, d * 8);
+    const bright = fadeIn * fadeIn * (3 - 2 * fadeIn) * (1 - d * 0.5) * alive[s]!;
+    // Each grain rounds its brightness at its own point, so the steps leave no seams across the jet.
+    const level = Math.min(LEVELS - 1, Math.floor(bright * (LEVELS - 1) + ((pph[i]! * 7.3) % 1)));
+    const path = paths[s * LEVELS + level]!;
     path.moveTo(px[i]!, py[i]!);
     path.lineTo(tmp.x, tmp.y);
     px[i] = tmp.x;
     py[i] = tmp.y;
   }
 
-  const width = Math.max(1.1, Math.min(2.2, Math.min(W, H) / 420));
+  const width = Math.max(1.2, Math.min(2.4, Math.min(W, H) / 380));
   for (let s = 0; s < NS; s++) {
-    const dim = isolated >= 0 && isolated !== s ? 0.12 : 1;
     const col = SOURCES[s]!.color;
     for (let l = 0; l < LEVELS; l++) {
-      c.strokeStyle = hexA(col, ((l + 1) / LEVELS) * 0.78 * dim);
-      c.lineWidth = width * (0.8 + l * 0.25);
+      c.strokeStyle = hexA(col, ((l + 0.5) / LEVELS) * 0.85);
+      c.lineWidth = width * 1.2;
       c.stroke(paths[s * LEVELS + l]!);
     }
   }
+
+  // Sparks from overtakes and newcomers.
+  for (let i = sparks.length - 1; i >= 0; i--) {
+    const p = sparks[i]!;
+    p.life -= dt;
+    if (p.life <= 0) {
+      sparks.splice(i, 1);
+      continue;
+    }
+    const ox = p.x;
+    const oy = p.y;
+    p.vx *= Math.exp(-dt * 2.2);
+    p.vy *= Math.exp(-dt * 2.2);
+    p.vy += (tall ? 0 : 40) * dt;
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    c.strokeStyle = hexA(p.color, Math.min(1, p.life / p.max) * 0.95);
+    c.lineWidth = width * 1.4;
+    c.beginPath();
+    c.moveTo(ox, oy);
+    c.lineTo(p.x, p.y);
+    c.stroke();
+  }
+}
+
+type Spark = { x: number; y: number; vx: number; vy: number; life: number; max: number; color: string };
+const sparks: Spark[] = [];
+type Ring = { x: number; y: number; r: number; life: number; color: string };
+const rings: Ring[] = [];
+
+function burst(s: number, big: boolean): void {
+  const g = geo[s]!;
+  jetPoint(s, g.len, 0, tmp);
+  const color = SOURCES[s]!.color;
+  const count = big ? 160 : 60;
+  for (let i = 0; i < count; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const v = (big ? 160 : 90) + Math.random() * (big ? 360 : 160);
+    const life = 0.6 + Math.random() * 1.1;
+    sparks.push({ x: tmp.x, y: tmp.y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life, max: life, color });
+  }
+  rings.push({ x: tmp.x, y: tmp.y, r: 0, life: 1, color });
+  if (big) rings.push({ x: tmp.x, y: tmp.y, r: 0, life: 1.3, color: '#ffffff' });
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Readout: the year under the cursor and what the world burned in it.
+// Labels, gridlines, tips: redrawn on the top layer every frame.
 
-let cursorU = 1;
-let shownYear = -1;
-
-const fmtTW = (v: number): string => (v >= 10 ? v.toFixed(1) : v >= 1 ? v.toFixed(2) : v.toFixed(2));
+const nice = (v: number): number => {
+  const p = Math.pow(10, Math.floor(Math.log10(v)));
+  const m = v / p;
+  return (m < 1.5 ? 1 : m < 3.5 ? 2 : m < 7.5 ? 5 : 10) * p;
+};
+const fmtTW = (v: number): string =>
+  v >= 10 ? v.toFixed(1) : v >= 0.01 ? v.toFixed(2) : v >= 0.001 ? v.toFixed(3) : '<0.001';
 const fmtPct = (v: number): string => (v >= 10 ? `${v.toFixed(0)}%` : v >= 0.1 ? `${v.toFixed(1)}%` : '<0.1%');
 
-function showReadout(u: number): void {
-  const y = Math.round(u * SPAN);
-  const year = FIRST_YEAR + y;
-  const tot = TOT[y]!;
-  if (year !== shownYear) {
-    shownYear = year;
-    rYear.textContent = String(year);
-    rTw.innerHTML = `<strong>${fmtTW(tot)} TW</strong> of power`;
-    const bulbs = tot * 10; // billions of 100-watt bulbs
-    rBulbs.textContent = `≈ ${bulbs >= 10 ? Math.round(bulbs) : bulbs.toFixed(1)} billion 100-watt bulbs, never off`;
-    const m = MOMENTS.find((mo) => Math.abs(mo.year - year) <= (mo.year === LAST_YEAR ? 0 : 2));
-    rMoment.textContent = m ? `${m.year} · ${m.text}` : '';
+function drawUI(dt: number): void {
+  const c = uic;
+  c.setTransform(DPR, 0, 0, DPR, 0, 0);
+  c.clearRect(0, 0, W, H);
+  const tot = totalAt(t);
+
+  // Gridlines, which slide as the axis zooms out.
+  const lines: number[] = [];
+  if (logMix < 1) {
+    const step = nice(axisMax / 4);
+    for (let v = step; v < axisMax * 1.02; v += step) lines.push(v);
   }
-  const order = SOURCES.map((_, s) => s).sort((a, b) => VAL[y * NS + b]! - VAL[y * NS + a]!);
-  rList.replaceChildren();
-  let shown = 0;
-  for (const s of order) {
-    const v = VAL[y * NS + s]!;
-    if (v / tot < 0.0005) continue;
-    const row = rows[s]!;
-    row.tw.textContent = fmtTW(v);
-    row.pct.textContent = fmtPct((v / tot) * 100);
-    row.li.classList.toggle('off', isolated >= 0 && isolated !== s);
-    row.li.classList.toggle('x4', shown >= 4 && s !== isolated);
-    row.li.classList.toggle('x5', shown >= 5 && s !== isolated);
-    rList.append(row.li);
-    shown++;
+  if (logMix > 0) {
+    for (let e = Math.ceil(Math.log10(axisMax) - DECADES); e <= Math.log10(axisMax); e++) lines.push(Math.pow(10, e));
   }
-  placeReadout(u);
+  c.font = `500 10.5px 'Inter Tight', system-ui, sans-serif`;
+  c.lineWidth = 1;
+  for (const v of lines) {
+    const d = share(v) * maxLen;
+    if (d < 8) continue;
+    const label = `${v >= 1 ? +v.toFixed(2) : +v.toPrecision(1)} TW`;
+    c.strokeStyle = 'rgba(170,180,230,0.10)';
+    c.fillStyle = 'rgba(170,180,230,0.55)';
+    c.beginPath();
+    if (tall) {
+      c.moveTo(base + d, areaA - 18);
+      c.lineTo(base + d, areaB);
+      c.textAlign = 'center';
+      c.textBaseline = 'bottom';
+      c.fillText(label, base + d, areaA - 20);
+    } else {
+      c.moveTo(areaA - 10, base - d);
+      c.lineTo(areaB + 10, base - d);
+      c.textAlign = 'left';
+      c.textBaseline = 'bottom';
+      c.fillText(label, areaA - 10, base - d - 3);
+    }
+    c.stroke();
+  }
+  // The floor.
+  c.strokeStyle = 'rgba(200,210,255,0.25)';
+  c.beginPath();
+  if (tall) {
+    c.moveTo(base, areaA - 10);
+    c.lineTo(base, areaB);
+  } else {
+    c.moveTo(areaA - 10, base);
+    c.lineTo(areaB + 10, base);
+  }
+  c.stroke();
+
+  // Shock rings.
+  c.globalCompositeOperation = 'lighter';
+  for (let i = rings.length - 1; i >= 0; i--) {
+    const r = rings[i]!;
+    r.life -= dt * 0.9;
+    r.r += dt * 260;
+    if (r.life <= 0) {
+      rings.splice(i, 1);
+      continue;
+    }
+    c.strokeStyle = hexA(r.color, r.life * 0.7);
+    c.lineWidth = 2.5 * r.life + 0.5;
+    c.beginPath();
+    c.arc(r.x, r.y, r.r, 0, Math.PI * 2);
+    c.stroke();
+  }
+
+  // Tips and labels.
+  for (let s = 0; s < NS; s++) {
+    const al = alive[s]!;
+    if (al < 0.01) continue;
+    const g = geo[s]!;
+    const src = SOURCES[s]!;
+    jetPoint(s, g.len, 0, tmp);
+    const r = Math.max(10, g.thick * 0.9);
+    const glow = c.createRadialGradient(tmp.x, tmp.y, 0, tmp.x, tmp.y, r);
+    glow.addColorStop(0, hexA('#ffffff', 0.55 * al));
+    glow.addColorStop(0.25, hexA(src.color, 0.45 * al));
+    glow.addColorStop(1, hexA(src.color, 0));
+    c.fillStyle = glow;
+    c.fillRect(tmp.x - r, tmp.y - r, r * 2, r * 2);
+  }
+  c.globalCompositeOperation = 'source-over';
+  for (let s = 0; s < NS; s++) {
+    const al = alive[s]!;
+    if (al < 0.01) continue;
+    const g = geo[s]!;
+    const src = SOURCES[s]!;
+    const v = val[s]!;
+    const pct = fmtPct((v / tot) * 100);
+    c.globalAlpha = al;
+    if (tall) {
+      // Name above the row, value after the tip.
+      c.textAlign = 'left';
+      c.textBaseline = 'bottom';
+      c.font = `600 12.5px 'Inter Tight', system-ui, sans-serif`;
+      c.fillStyle = src.color;
+      c.fillText(src.name, base, g.a - g.thick / 2 - 3);
+      c.font = `600 12px 'Inter Tight', system-ui, sans-serif`;
+      c.fillStyle = '#eef0ff';
+      c.textBaseline = 'middle';
+      const lx = base + g.len + 10;
+      c.fillText(`${fmtTW(v)}`, lx, g.a - 6);
+      c.font = `500 10.5px 'Inter Tight', system-ui, sans-serif`;
+      c.fillStyle = 'rgba(190,196,230,0.75)';
+      c.fillText(pct, lx, g.a + 8);
+    } else {
+      const fs = Math.max(11, Math.min(14, g.slot / 9));
+      c.textAlign = 'center';
+      c.textBaseline = 'top';
+      c.font = `600 ${fs}px 'Inter Tight', system-ui, sans-serif`;
+      c.fillStyle = src.color;
+      wrapName(src.name, g.a, base + 12, g.slot - 6, fs + 2);
+      jetPoint(s, g.len, 0, tmp);
+      c.textBaseline = 'bottom';
+      c.font = `600 ${fs + 2}px 'Inter Tight', system-ui, sans-serif`;
+      c.fillStyle = '#eef0ff';
+      c.fillText(`${fmtTW(v)} TW`, g.a, tmp.y - Math.max(12, g.thick * 0.5) - fs - 2);
+      c.font = `500 ${fs - 1}px 'Inter Tight', system-ui, sans-serif`;
+      c.fillStyle = 'rgba(190,196,230,0.75)';
+      c.fillText(pct, g.a, tmp.y - Math.max(12, g.thick * 0.5));
+    }
+  }
+  c.globalAlpha = 1;
 }
 
-function placeReadout(u: number): void {
-  const y = Math.round(u * SPAN);
-  const half = (TOT[y]! / 2) * crossScale;
-  const a = along(u);
-  const ctr = centre(u);
-  if (vertical) {
-    cursorEl.style.left = `${ctr - half - 26}px`;
-    cursorEl.style.width = `${half * 2 + 52}px`;
-    cursorEl.style.top = `${a}px`;
-    cursorEl.style.height = '1px';
-  } else {
-    const top = ctr - half - 40;
-    cursorEl.style.left = `${a}px`;
-    cursorEl.style.top = `${top}px`;
-    cursorEl.style.height = `${half * 2 + 80}px`;
-    cursorEl.style.width = '1px';
+/** Name under a column, on two lines if the slot is narrow. */
+function wrapName(name: string, x: number, y: number, maxW: number, lh: number): void {
+  const c = uic;
+  if (c.measureText(name).width <= maxW) {
+    c.fillText(name, x, y);
+    return;
   }
+  const words = name.split(' ');
+  let line = '';
+  let yy = y;
+  for (const w of words) {
+    const next = line ? `${line} ${w}` : w;
+    if (c.measureText(next).width > maxW && line) {
+      c.fillText(line, x, yy);
+      yy += lh;
+      line = w;
+    } else line = next;
+  }
+  c.fillText(line, x, yy);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// The opening: the river runs from 1800 to 2025 in about ten seconds, and the readout rides its front.
+// Clock, captions and timeline.
 
-const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-let reveal = reduced ? 1 : 0;
-let intro = !reduced;
-const INTRO_SECONDS = 11;
-let introClock = 0;
-let nextMoment = 0;
+let shownYear = -1;
+function updateClock(): void {
+  const y = Math.floor(t + 1e-6);
+  const tot = totalAt(t);
+  if (y !== shownYear) {
+    shownYear = y;
+    cYear.textContent = String(y);
+  }
+  cTotal.innerHTML = `<strong>${fmtTW(tot)}</strong> TW`;
+  const bulbs = tot * 10;
+  cBulbs.textContent = `≈ ${bulbs >= 10 ? Math.round(bulbs) : bulbs.toFixed(1)} billion 100-W bulbs, never off`;
+  stripHead.style.left = `${((t - FIRST_YEAR) / SPAN) * 100}%`;
+}
+
 let captionTimer = 0;
-
-/** Time of the river at intro progress p: slow through the quiet 1800s, faster once the fuels arrive. */
-const easeReveal = (p: number): number => {
-  const e = p < 0.5 ? 2 * p * p : 1 - Math.pow(-2 * p + 2, 2) / 2;
-  return Math.min(1, e);
-};
-
-function flash(text: string, year: number): void {
-  caption.innerHTML = `<b>${year}</b>${text}`;
+function showCaption(e: RaceEvent): void {
+  capTitle.textContent = e.kind === 'finale' ? e.title : `${e.year} · ${e.title}`;
+  capTitle.style.color = e.color;
+  capText.textContent = e.text;
+  caption.classList.remove('on');
+  void caption.offsetWidth;
   caption.classList.add('on');
   window.clearTimeout(captionTimer);
-  captionTimer = window.setTimeout(() => caption.classList.remove('on'), 2600);
+  if (e.kind !== 'finale') captionTimer = window.setTimeout(() => caption.classList.remove('on'), e.slow ? 3400 : 2400);
 }
 
-function endIntro(): void {
-  intro = false;
-  reveal = 1;
-  staticDirty = true;
+let nextEvent = 0;
+function seekEvents(): void {
+  nextEvent = EVENTS.findIndex((e) => e.year > t);
+  if (nextEvent < 0) nextEvent = EVENTS.length;
 }
 
-function startIntro(): void {
-  if (reduced) return;
-  intro = true;
-  introClock = 0;
-  reveal = 0;
-  nextMoment = 0;
-  cursorU = 0;
-  shownYear = -1;
-  staticDirty = true;
-  resetParticles();
+/** Years per second: brisk through the quiet 1800s, slower once the modern fuels arrive. */
+function pace(year: number): number {
+  const base = year < 1860 ? 13 : year < 1950 ? 6.5 : 2.4;
+  // Slow motion near the big moments.
+  let slow = 1;
+  for (let i = Math.max(0, nextEvent - 1); i < Math.min(EVENTS.length, nextEvent + 1); i++) {
+    const e = EVENTS[i]!;
+    if (!e.slow) continue;
+    const d = Math.abs(year - e.year);
+    slow = Math.min(slow, 0.18 + 0.82 * Math.min(1, d / 1.4));
+  }
+  return base * slow;
 }
 
-$<HTMLButtonElement>('#replay').addEventListener('click', startIntro);
-
-// ---------------------------------------------------------------------------------------------------------------
-// Pointer: hover or drag along the river to read any year.
-
-function toU(e: PointerEvent): number {
-  const a = vertical ? e.clientY : e.clientX;
-  return Math.min(1, Math.max(0, (a - t0) / (t1 - t0)));
-}
-
-stage.addEventListener('pointerdown', (e) => {
-  if (intro) endIntro();
-  stage.setPointerCapture(e.pointerId);
-  cursorU = toU(e);
-  showReadout(cursorU);
+scaleBtn.addEventListener('click', () => {
+  logScale = !logScale;
+  scaleBtn.textContent = logScale ? 'Log' : 'Linear';
+  scaleBtn.classList.toggle('on', logScale);
 });
-stage.addEventListener('pointermove', (e) => {
-  if (intro) return;
-  if (e.pointerType !== 'mouse' && !stage.hasPointerCapture(e.pointerId)) return;
-  cursorU = toU(e);
-  showReadout(cursorU);
+
+function setPlaying(on: boolean): void {
+  playing = on;
+  playBtn.textContent = on ? '❚❚' : t >= LAST_YEAR ? '↺' : '▶';
+  playBtn.setAttribute('aria-label', on ? 'Pause' : t >= LAST_YEAR ? 'Replay' : 'Play');
+}
+
+playBtn.addEventListener('click', () => {
+  if (!playing && t >= LAST_YEAR) {
+    t = FIRST_YEAR;
+    seekEvents();
+    caption.classList.remove('on');
+    updateRace(0, true);
+    resetParticles();
+  }
+  setPlaying(!playing);
 });
+
+function scrubTo(e: PointerEvent): void {
+  const r = strip.getBoundingClientRect();
+  t = FIRST_YEAR + Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)) * SPAN;
+  seekEvents();
+  caption.classList.remove('on');
+}
+strip.addEventListener('pointerdown', (e) => {
+  strip.setPointerCapture(e.pointerId);
+  setPlaying(false);
+  scrubTo(e);
+});
+strip.addEventListener('pointermove', (e) => {
+  if (strip.hasPointerCapture(e.pointerId)) scrubTo(e);
+});
+
 window.addEventListener('keydown', (e) => {
-  if (intro) return;
+  if (e.key === 'l' || e.key === 'L') {
+    scaleBtn.click();
+    return;
+  }
+  if (e.key === ' ') {
+    e.preventDefault();
+    playBtn.click();
+    return;
+  }
   const step = e.shiftKey ? 10 : 1;
-  if (e.key === 'ArrowRight' || e.key === 'ArrowDown') cursorU = Math.min(1, cursorU + step / SPAN);
-  else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') cursorU = Math.max(0, cursorU - step / SPAN);
+  if (e.key === 'ArrowRight' || e.key === 'ArrowDown') t = Math.min(LAST_YEAR, Math.floor(t) + step);
+  else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') t = Math.max(FIRST_YEAR, Math.ceil(t) - step);
   else return;
   e.preventDefault();
-  showReadout(cursorU);
+  setPlaying(false);
+  seekEvents();
 });
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -671,62 +794,60 @@ let last = performance.now();
 function frame(now: number): void {
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
+  clockTime += dt;
 
-  if (intro) {
-    introClock += dt;
-    const p = introClock / INTRO_SECONDS;
-    reveal = Math.max(0.002, easeReveal(p));
-    cursorU = reveal;
-    const year = FIRST_YEAR + Math.round(reveal * SPAN);
-    while (nextMoment < MOMENTS.length && MOMENTS[nextMoment]!.year <= year) {
-      const m = MOMENTS[nextMoment]!;
-      flash(m.text, m.year);
-      nextMoment++;
+  if (playing) {
+    t = Math.min(LAST_YEAR, t + pace(t) * dt);
+    while (nextEvent < EVENTS.length && EVENTS[nextEvent]!.year <= t + 1e-6) {
+      const e = EVENTS[nextEvent]!;
+      nextEvent++;
+      updateRace(0, false);
+      updateGeometry();
+      if (e.source >= 0) burst(e.source, e.kind === 'overtake' && e.slow);
+      if (e.kind === 'finale') window.setTimeout(() => showCaption(e), 2600);
+      else if (e.kind !== 'overtake' || e.slow) showCaption(e);
     }
-    staticDirty = true;
-    if (p >= 1) endIntro();
-    showReadout(cursorU);
+    if (t >= LAST_YEAR) setPlaying(false);
   }
 
-  if (staticDirty) {
-    drawStatic(reveal);
-    staticDirty = false;
-  }
-  drawParticles(dt);
+  updateRace(dt, false);
+  updateGeometry();
+  drawJets(dt);
+  drawUI(dt);
+  updateClock();
   requestAnimationFrame(frame);
 }
 
 let resizeTimer = 0;
 window.addEventListener('resize', () => {
   window.clearTimeout(resizeTimer);
-  resizeTimer = window.setTimeout(() => {
-    layout();
-    showReadout(cursorU);
-  }, 120);
+  resizeTimer = window.setTimeout(layout, 120);
 });
 
+// For screenshots and tests: ?year=1964 opens paused on that year.
+{
+  const q = new URLSearchParams(location.search);
+  if (q.get('scale') === 'log') scaleBtn.click();
+  const y = Number(q.get('year'));
+  if (y >= FIRST_YEAR && y <= LAST_YEAR) {
+    t = y;
+    playing = false;
+  }
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches && !(y >= FIRST_YEAR)) {
+    t = LAST_YEAR;
+    playing = false;
+  }
+}
+
 const start = (): void => {
-  showReadout(cursorU);
+  seekEvents();
+  setPlaying(playing);
   layout();
-  showReadout(cursorU);
-  requestAnimationFrame((t) => {
-    last = t;
-    frame(t);
+  requestAnimationFrame((now) => {
+    last = now;
+    frame(now);
   });
 };
 
 // Wait for the web fonts, so the first layout measures the real title. Give up waiting after a second.
 Promise.race([document.fonts.ready, new Promise((r) => setTimeout(r, 1000))]).then(start, start);
-
-// For screenshots and tests: ?year=1950 skips the opening and shows that year; ?iso=solar isolates a source.
-{
-  const q = new URLSearchParams(location.search);
-  const y = Number(q.get('year'));
-  if (y >= FIRST_YEAR && y <= LAST_YEAR) {
-    intro = false;
-    reveal = 1;
-    cursorU = (y - FIRST_YEAR) / SPAN;
-  }
-  const iso = SOURCES.findIndex((s) => s.key === q.get('iso'));
-  if (iso >= 0) chips[iso]?.click();
-}
