@@ -1,47 +1,39 @@
-# The Energy Race
+# What charges you?
 
 **[Open the page →](https://luxipux.github.io/advent-of-slop-13-energy-sources/)**
 
-Day 13 of [Advent of AI Slop](https://advent-of-slop.quesma.com): **Energy sources**.
+Day 13 of [Advent of AI Slop](https://advent-of-slop.quesma.com): **Energy sources**. *Where do you get your
+energy from? Visualize it! With whom would you like to share it first?*
 
-Every source of the world's energy as a jet of light, racing from 1800 to 2025. Each jet is as tall as the
-terawatts that source gave the world that year, and the jets sort themselves by size as they go. The axis keeps
-zooming out as the world burns more: 0.6 TW in 1800, 20 TW in 2025.
+You are the glowing core in the middle. Everything that charges you, like family, friends or a good night's
+sleep, sits on a ring around it and pours streams of light into it, as thick as it matters to you. Everything
+that drains you, like meetings, the commute or doomscrolling, pulls light back out. The core shows how charged
+you are: what charges you, as a share of everything on the ring.
 
-- The race plays by itself in about a minute. It slows down and throws sparks at each overtake found in the
-  data: coal passes wood and dung (1902), oil passes coal (1964), nuclear passes hydro (1977), solar passes wind
-  (2025). Newcomers enter with their own burst, and captions mark moments from history: the first commercial oil
-  well, Edison's power station, the first grid-connected nuclear plant, the oil crisis, the pandemic year.
-- The strip at the bottom is the whole 225 years as one small river of colour. Drag along it to jump to any
-  year. `▶`/`❚❚` plays and pauses.
-- **Linear / Log** switches the scale. The log scale shows the small sources too, and solar's climb over the
-  last twenty years.
-- On a phone the jets run across the screen, one row per source.
-- Keys: space to play or pause, arrows to step a year (Shift for ten), `L` for the scale.
-  `?year=1964` opens paused on a year, and `?scale=log` opens on the log scale.
+- Rename, re-emoji and slide every source from 0 to 10, or flip it between charging and draining with `⇅`.
+  Add your own, or pick from the ideas.
+- The whole picture lives in the link: nothing is stored anywhere else. **Share my energy** sends it on (or
+  copies the link). The page suggests sending it first to whoever is behind your biggest stream.
+- Whoever opens the link sees your energy, with your name in the title, and can make their own.
+- On a phone the picture sits above the editor.
 
 ## Sources
 
-- [Our World in Data: global primary energy consumption by source](https://ourworldindata.org/grapher/global-energy-substitution),
-  world totals from 1800 to 2025, based on:
-  - Vaclav Smil, *Energy Transitions: Global and National Perspectives* (2017), for the years before 1965.
-  - [Energy Institute, Statistical Review of World Energy](https://www.energyinst.org/statistical-review) (2025),
-    from 1965.
-  - Nuclear and renewable electricity are counted with the *substitution method*: the energy in the fossil fuel
-    it would take to make the same electricity. Before 1965 the data has one point every ten years. The page
-    draws smooth curves between them, so the years of overtakes before 1965 are approximate.
 - Fonts: [Instrument Serif](https://fonts.google.com/specimen/Instrument+Serif) and
   [Inter Tight](https://fonts.google.com/specimen/Inter+Tight) from Google Fonts.
+- Emoji are drawn with the visitor's own system emoji font.
 
-No other libraries: plain TypeScript on three `<canvas>` layers, with 1,600 to 5,000 particles depending on
-screen size.
+No other libraries: plain TypeScript, two `<canvas>` layers and 2,600 particles.
 
 ## How it was made
 
 Made with **Claude Opus 5.5** (`claude-opus-5-5`) as the agent in the Claude app, working in a cloud workspace
-with a shell, git and a headless Chromium for screenshots. Claude set up the repository, offered six ideas, and
-built the second one, a river of light. I found the river too zoomed out to be exciting, so Claude rebuilt it
-as this race. Claude found the overtakes in the data, wrote the code and pushed it.
+with a shell, git and a headless Chromium for screenshots.
 
-Tokens: about 5 million in total, most of them context read again on each step and about 110,000 written. This
+It took three tries. Claude read only the title of the day and first built a river of the world's energy use
+from 1800 to 2025, then a race of energy sources. I pointed out that the day's question is about *your*
+energy, the people and things that recharge you, and picked this idea from three new ones. The particle
+streams are carried over from the first two versions.
+
+Tokens: about 8 million in total, most of them context read again on each step and about 170,000 written. This
 is an estimate: the chat app does not show an exact count.

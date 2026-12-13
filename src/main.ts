@@ -1,114 +1,100 @@
 import './style.css';
-import { FIRST_YEAR, LAST_YEAR, MAX_TOTAL, MOMENTS, SOURCES, TOTALS, YEARS } from './data';
 
-// The Energy Race: every source of the world's energy as a jet of light, sorted by size, from 1800 to 2025.
-
-const NS = SOURCES.length;
-const SPAN = LAST_YEAR - FIRST_YEAR;
-
-/** Power of source s at a fractional year, in terawatts. */
-const valueAt = (s: number, t: number): number => {
-  const f = Math.min(SPAN, Math.max(0, t - FIRST_YEAR));
-  const i = Math.min(SPAN - 1, Math.floor(f));
-  const k = f - i;
-  const a = YEARS[i]?.[s] ?? 0;
-  const b = YEARS[i + 1]?.[s] ?? 0;
-  return a + (b - a) * k;
-};
-const totalAt = (t: number): number => {
-  const f = Math.min(SPAN, Math.max(0, t - FIRST_YEAR));
-  const i = Math.min(SPAN - 1, Math.floor(f));
-  const k = f - i;
-  return (TOTALS[i] ?? 0) * (1 - k) + (TOTALS[i + 1] ?? 0) * k;
-};
+// What charges you? Everyone's energy sources as streams of light: what charges you flows into a glowing core,
+// what drains you flows out of it. The whole picture lives in the link, so it can be sent to someone.
 
 // ---------------------------------------------------------------------------------------------------------------
-// Events: overtakes and newcomers found in the data, and moments from history.
+// State, and how it fits in a link.
 
-type RaceEvent = {
-  year: number;
-  kind: 'overtake' | 'enter' | 'moment' | 'finale';
-  title: string;
-  text: string;
-  color: string;
-  source: number; // the source that bursts, or -1
-  slow: boolean; // slow the race down around it
+type Kind = 'charge' | 'drain';
+type Item = { id: number; emoji: string; label: string; value: number; kind: Kind };
+type State = { name: string; items: Item[] };
+
+const MAX_ITEMS = 14;
+let nextId = 1;
+const item = (emoji: string, label: string, value: number, kind: Kind): Item => ({ id: nextId++, emoji, label, value, kind });
+
+const EXAMPLE = (): State => ({
+  name: '',
+  items: [
+    item('👨‍👩‍👧', 'Family', 9, 'charge'),
+    item('🫂', 'Friends', 7, 'charge'),
+    item('😴', 'Sleep', 8, 'charge'),
+    item('🌲', 'Nature', 5, 'charge'),
+    item('🎲', 'Game night', 6, 'charge'),
+    item('🎵', 'Music', 4, 'charge'),
+    item('☕', 'Coffee', 3, 'charge'),
+    item('📅', 'Meetings', 6, 'drain'),
+    item('📱', 'Doomscrolling', 5, 'drain'),
+    item('🚗', 'Commute', 4, 'drain'),
+    item('🧺', 'Chores', 3, 'drain'),
+  ],
+});
+
+const IDEAS: { emoji: string; label: string; kind: Kind }[] = [
+  { emoji: '💞', label: 'Partner', kind: 'charge' },
+  { emoji: '🧒', label: 'Kids', kind: 'charge' },
+  { emoji: '🐶', label: 'Pets', kind: 'charge' },
+  { emoji: '🏃', label: 'Sport', kind: 'charge' },
+  { emoji: '📚', label: 'Reading', kind: 'charge' },
+  { emoji: '🎮', label: 'Gaming', kind: 'charge' },
+  { emoji: '🍝', label: 'Good food', kind: 'charge' },
+  { emoji: '🛠️', label: 'Building things', kind: 'charge' },
+  { emoji: '🧘', label: 'Quiet time', kind: 'charge' },
+  { emoji: '✈️', label: 'Travel', kind: 'charge' },
+  { emoji: '👵', label: 'Grandparents', kind: 'charge' },
+  { emoji: '🎄', label: 'Holidays', kind: 'charge' },
+  { emoji: '⏰', label: 'Deadlines', kind: 'drain' },
+  { emoji: '📧', label: 'Email', kind: 'drain' },
+  { emoji: '🗣️', label: 'Small talk', kind: 'drain' },
+  { emoji: '💸', label: 'Bills', kind: 'drain' },
+  { emoji: '🌧️', label: 'Grey days', kind: 'drain' },
+  { emoji: '😬', label: 'Conflict', kind: 'drain' },
+  { emoji: '🛒', label: 'Shopping crowds', kind: 'drain' },
+];
+
+let state: State = EXAMPLE();
+
+const b64url = {
+  encode(text: string): string {
+    const bytes = new TextEncoder().encode(text);
+    let bin = '';
+    for (const b of bytes) bin += String.fromCharCode(b);
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  },
+  decode(text: string): string {
+    const bin = atob(text.replace(/-/g, '+').replace(/_/g, '/'));
+    const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+    return new TextDecoder().decode(bytes);
+  },
 };
 
-const ordinal = (n: number): string => (n === 1 ? 'the biggest' : `number ${n}`);
+function toHash(s: State): string {
+  const data = { v: 1, n: s.name, s: s.items.map((i) => [i.emoji, i.label, i.value, i.kind === 'drain' ? 1 : 0]) };
+  return `#e=${b64url.encode(JSON.stringify(data))}`;
+}
 
-const EVENTS: RaceEvent[] = (() => {
-  const out: RaceEvent[] = [];
-  let prev: number[] = [];
-  const entering: number[] = [];
-  for (let y = 0; y <= SPAN; y++) {
-    const row = YEARS[y]!;
-    const tot = TOTALS[y]!;
-    const order = row
-      .map((v, s) => [v, s] as const)
-      .filter(([v]) => v > 0)
-      .sort((a, b) => b[0] - a[0])
-      .map(([, s]) => s);
-    if (y > 0) {
-      entering.length = 0;
-      order.forEach((s, i) => {
-        const pi = prev.indexOf(s);
-        if (pi < 0) {
-          entering.push(s);
-          return;
-        }
-        if (pi <= i) return;
-        const passed = prev.slice(i, pi).filter((o) => order.indexOf(o) > i);
-        const o = passed[passed.length - 1];
-        if (o === undefined) return;
-        const share = row[s]! / tot;
-        out.push({
-          year: FIRST_YEAR + y,
-          kind: 'overtake',
-          title: `${SOURCES[s]!.name} overtakes ${SOURCES[o]!.name.toLowerCase()}`,
-          text:
-            i === 0
-              ? `${SOURCES[s]!.name} is now the world's biggest source of energy`
-              : `${SOURCES[s]!.name} is now ${ordinal(i + 1)}, with ${(share * 100).toFixed(share < 0.1 ? 1 : 0)}% of the world's energy`,
-          color: SOURCES[s]!.color,
-          source: s,
-          slow: share > 0.004,
-        });
-      });
-      if (entering.length > 0) {
-        const names = entering.map((s) => SOURCES[s]!.name);
-        out.push({
-          year: FIRST_YEAR + y,
-          kind: 'enter',
-          title: `New in the race: ${names.join(', ').replace(/, ([^,]*)$/, ' and $1')}`,
-          text: entering.map((s) => SOURCES[s]!.note).join(' · '),
-          color: SOURCES[entering[0]!]!.color,
-          source: entering[0]!,
-          slow: false,
-        });
-      }
+function fromHash(hash: string): State | null {
+  const m = /[#&]e=([A-Za-z0-9_-]+)/.exec(hash);
+  if (!m?.[1]) return null;
+  try {
+    const data: unknown = JSON.parse(b64url.decode(m[1]));
+    if (typeof data !== 'object' || data === null) return null;
+    const d = data as { n?: unknown; s?: unknown };
+    const name = typeof d.n === 'string' ? d.n.slice(0, 40) : '';
+    if (!Array.isArray(d.s)) return null;
+    const items: Item[] = [];
+    for (const row of d.s.slice(0, MAX_ITEMS)) {
+      if (!Array.isArray(row)) continue;
+      const [e, l, v, k] = row as unknown[];
+      if (typeof e !== 'string' || typeof l !== 'string' || typeof v !== 'number') continue;
+      items.push(item(e.slice(0, 16), l.slice(0, 32), Math.max(0, Math.min(10, Math.round(v))), k === 1 ? 'drain' : 'charge'));
     }
-    prev = order;
+    return { name, items };
+  } catch {
+    return null;
   }
-  for (const m of MOMENTS) {
-    out.push({ year: m.year, kind: 'moment', title: m.title, text: m.text, color: '#ffd23f', source: -1, slow: true });
-  }
-  const solar = SOURCES.findIndex((s) => s.key === 'solar');
-  const first = TOTALS[0]!;
-  const last = TOTALS[SPAN]!;
-  out.push({
-    year: LAST_YEAR,
-    kind: 'finale',
-    title: `${last.toFixed(1)} terawatts: ${Math.round(last / first)} times the world of 1800`,
-    text: `Solar grew ${Math.round(valueAt(solar, LAST_YEAR) / valueAt(solar, LAST_YEAR - 10))}× in ten years. The race is not over.`,
-    color: '#ffd23f',
-    source: solar,
-    slow: false,
-  });
-  // Two events in the same year: the overtake or moment first, and a newcomer after.
-  out.sort((a, b) => a.year - b.year || (a.kind === 'enter' ? 1 : 0) - (b.kind === 'enter' ? 1 : 0));
-  return out;
-})();
+}
 
 // ---------------------------------------------------------------------------------------------------------------
 // Page.
@@ -117,26 +103,37 @@ const app = document.querySelector<HTMLElement>('#app');
 if (app === null) throw new Error('Missing #app in index.html');
 
 app.innerHTML = `
-  <canvas id="bg"></canvas>
-  <canvas id="fx"></canvas>
-  <canvas id="ui"></canvas>
-  <header>
-    <div class="kicker">World energy, ${FIRST_YEAR} → ${LAST_YEAR}</div>
-    <h1>The Energy <em>Race</em></h1>
-    <p class="sub">Every jet of light is one source of the world's power, as tall as the terawatts it gave that year.</p>
-  </header>
-  <div id="clock">
-    <div class="year">${FIRST_YEAR}</div>
-    <div class="total"></div>
-    <div class="bulbs"></div>
-  </div>
-  <div id="caption"><div class="title"></div><div class="text"></div></div>
-  <div id="timeline">
-    <button id="play" type="button" aria-label="Pause">❚❚</button>
-    <button id="scale" type="button" title="Switch between a linear and a logarithmic scale">Linear</button>
-    <div id="strip"><canvas></canvas><div class="head"></div></div>
-  </div>
-  <a class="data" href="https://ourworldindata.org/energy-production-consumption" target="_blank" rel="noopener">Data: Our World in Data</a>
+  <section id="viz">
+    <canvas id="fx"></canvas>
+    <canvas id="ui"></canvas>
+    <header>
+      <div class="kicker">Where do you get your energy from?</div>
+      <h1>What charges <em id="who">you</em>?</h1>
+      <div id="shared" hidden>
+        <span id="sharedText"></span>
+        <button id="own" type="button">Make your own</button>
+      </div>
+    </header>
+  </section>
+  <aside id="panel">
+    <label class="name">
+      <span>Whose energy is this?</span>
+      <input id="name" type="text" maxlength="40" placeholder="Your name (optional)" autocomplete="off" />
+    </label>
+    <h2><i class="dot charge"></i>Charges me</h2>
+    <ul id="charges"></ul>
+    <button class="add" data-kind="charge" type="button">+ Add something that charges you</button>
+    <h2><i class="dot drain"></i>Drains me</h2>
+    <ul id="drains"></ul>
+    <button class="add" data-kind="drain" type="button">+ Add something that drains you</button>
+    <div class="ideas-head">Ideas</div>
+    <div id="ideas"></div>
+    <div id="sharebox">
+      <p id="whom"></p>
+      <button id="share" type="button">Share my energy</button>
+      <button id="reset" type="button" class="quiet">Start from the example</button>
+    </div>
+  </aside>
 `;
 
 const $ = <T extends HTMLElement>(sel: string): T => {
@@ -145,32 +142,39 @@ const $ = <T extends HTMLElement>(sel: string): T => {
   return el;
 };
 
-const bg = $<HTMLCanvasElement>('#bg');
+const viz = $<HTMLElement>('#viz');
 const fx = $<HTMLCanvasElement>('#fx');
 const ui = $<HTMLCanvasElement>('#ui');
-const header = $<HTMLElement>('header');
-const clock = $<HTMLDivElement>('#clock');
-const cYear = $<HTMLDivElement>('#clock .year');
-const cTotal = $<HTMLDivElement>('#clock .total');
-const cBulbs = $<HTMLDivElement>('#clock .bulbs');
-const caption = $<HTMLDivElement>('#caption');
-const capTitle = $<HTMLDivElement>('#caption .title');
-const capText = $<HTMLDivElement>('#caption .text');
-const playBtn = $<HTMLButtonElement>('#play');
-const scaleBtn = $<HTMLButtonElement>('#scale');
-const strip = $<HTMLDivElement>('#strip');
-const stripCanvas = $<HTMLCanvasElement>('#strip canvas');
-const stripHead = $<HTMLDivElement>('#strip .head');
+const who = $<HTMLElement>('#who');
+const nameInput = $<HTMLInputElement>('#name');
+const chargesList = $<HTMLUListElement>('#charges');
+const drainsList = $<HTMLUListElement>('#drains');
+const ideasEl = $<HTMLDivElement>('#ideas');
+const whom = $<HTMLParagraphElement>('#whom');
+const shareBtn = $<HTMLButtonElement>('#share');
+const shared = $<HTMLDivElement>('#shared');
+const sharedText = $<HTMLSpanElement>('#sharedText');
 
 const ctx = (c: HTMLCanvasElement): CanvasRenderingContext2D => {
   const x = c.getContext('2d');
   if (x === null) throw new Error('No 2D canvas');
   return x;
 };
-const bgc = ctx(bg);
 const fxc = ctx(fx);
 const uic = ctx(ui);
-const stc = ctx(stripCanvas);
+
+// ---------------------------------------------------------------------------------------------------------------
+// Colours: warm and bright for what charges you, cold and dim for what drains you.
+
+const WARM = ['#ffd23f', '#ff8a3d', '#ff5a8a', '#c77dff', '#4fd1ff', '#5cf2a0', '#ffb3c7', '#9bf6ff', '#f9c74f', '#a3e635'];
+const COLD = ['#7c83b8', '#a8627a', '#5f7a9c', '#8d6fa8', '#6b8f8a'];
+
+function colorOf(it: Item): string {
+  const same = state.items.filter((i) => i.kind === it.kind);
+  const k = Math.max(0, same.indexOf(it));
+  const pal = it.kind === 'charge' ? WARM : COLD;
+  return pal[k % pal.length]!;
+}
 
 const hexA = (hex: string, a: number): string => {
   const n = parseInt(hex.slice(1), 16);
@@ -178,305 +182,369 @@ const hexA = (hex: string, a: number): string => {
 };
 
 // ---------------------------------------------------------------------------------------------------------------
-// Layout. In landscape the jets rise from the floor; on a tall screen they run across, one row each.
+// Editor.
+
+const esc = (s: string): string => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
+
+function renderEditor(): void {
+  for (const [list, kind] of [
+    [chargesList, 'charge'],
+    [drainsList, 'drain'],
+  ] as const) {
+    list.replaceChildren();
+    for (const it of state.items.filter((i) => i.kind === kind)) {
+      const li = document.createElement('li');
+      li.style.setProperty('--c', colorOf(it));
+      li.innerHTML = `
+        <input class="emoji" type="text" value="${esc(it.emoji)}" aria-label="Emoji" maxlength="16" />
+        <input class="label" type="text" value="${esc(it.label)}" aria-label="Name" maxlength="32" placeholder="What is it?" />
+        <input class="value" type="range" min="0" max="10" step="1" value="${it.value}" aria-label="How much" />
+        <output>${it.value}</output>
+        <button class="flip" type="button" title="${kind === 'charge' ? 'Move to drains' : 'Move to charges'}">⇅</button>
+        <button class="del" type="button" title="Remove">×</button>`;
+      const [emoji, label, range] = li.querySelectorAll('input');
+      const out = li.querySelector('output')!;
+      emoji!.addEventListener('input', () => {
+        it.emoji = [...emoji!.value].slice(0, 4).join('') || '•';
+        changed(false);
+      });
+      label!.addEventListener('input', () => {
+        it.label = label!.value;
+        changed(false);
+      });
+      range!.addEventListener('input', () => {
+        it.value = Number(range!.value);
+        out.textContent = String(it.value);
+        changed(false);
+        if (it.value === 10) sparkAt(it.id, 40);
+      });
+      li.querySelector('.flip')!.addEventListener('click', () => {
+        it.kind = it.kind === 'charge' ? 'drain' : 'charge';
+        changed(true);
+      });
+      li.querySelector('.del')!.addEventListener('click', () => {
+        state.items = state.items.filter((i) => i !== it);
+        changed(true);
+      });
+      list.append(li);
+    }
+  }
+  ideasEl.replaceChildren();
+  const have = new Set(state.items.map((i) => i.label.toLowerCase()));
+  for (const idea of IDEAS) {
+    if (have.has(idea.label.toLowerCase())) continue;
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = `idea ${idea.kind}`;
+    b.textContent = `${idea.emoji} ${idea.label}`;
+    b.addEventListener('click', () => add(idea.emoji, idea.label, idea.kind, 6));
+    ideasEl.append(b);
+  }
+  const full = state.items.length >= MAX_ITEMS;
+  for (const b of app!.querySelectorAll<HTMLButtonElement>('button.add, button.idea')) b.disabled = full;
+  nameInput.value = state.name;
+}
+
+function add(emoji: string, label: string, kind: Kind, value: number): void {
+  if (state.items.length >= MAX_ITEMS) return;
+  const it = item(emoji, label, value, kind);
+  state.items.push(it);
+  changed(true);
+  sparkAt(it.id, 90);
+  if (label === '') {
+    const inputs = (kind === 'charge' ? chargesList : drainsList).querySelectorAll<HTMLInputElement>('input.label');
+    inputs[inputs.length - 1]?.focus();
+  }
+}
+
+for (const b of app.querySelectorAll<HTMLButtonElement>('button.add')) {
+  const kind: Kind = b.dataset.kind === 'drain' ? 'drain' : 'charge';
+  b.addEventListener('click', () => add(kind === 'drain' ? '🌀' : '✨', '', kind, 5));
+}
+
+nameInput.addEventListener('input', () => {
+  state.name = nameInput.value;
+  changed(false);
+});
+
+$<HTMLButtonElement>('#reset').addEventListener('click', () => {
+  state = EXAMPLE();
+  shared.hidden = true;
+  changed(true);
+  resize();
+});
+
+$<HTMLButtonElement>('#own').addEventListener('click', () => {
+  state = EXAMPLE();
+  shared.hidden = true;
+  changed(true);
+  resize();
+  nameInput.focus();
+});
+
+/** After any edit: keep the link, the title and the share line up to date; rebuild the list if its shape changed. */
+function changed(structure: boolean, edited = true): void {
+  if (structure) renderEditor();
+  if (edited) {
+    const hash = toHash(state);
+    history.replaceState(null, '', hash);
+    // Remember that this link is the visitor's own, so a reload does not greet them as a guest.
+    try {
+      sessionStorage.setItem('mine', hash);
+    } catch {
+      // Storage can be off; then a reload shows the shared banner, which is harmless.
+    }
+  }
+  const n = state.name.trim();
+  who.textContent = n || 'you';
+  document.title = n ? `What charges ${n}? · Energy sources` : 'What charges you? · Energy sources';
+  const top = state.items.filter((i) => i.kind === 'charge').sort((a, b) => b.value - a.value)[0];
+  whom.innerHTML = top
+    ? `With whom would you share it first? Your biggest stream is <b>${esc(top.emoji)} ${esc(top.label || 'unnamed')}</b>. Maybe start there.`
+    : 'Add something that charges you, then send it to someone who does.';
+  layoutNodes();
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Sharing.
+
+shareBtn.addEventListener('click', async () => {
+  const url = location.href;
+  const n = state.name.trim();
+  const title = n ? `What charges ${n}?` : 'What charges me?';
+  try {
+    if (typeof navigator.share === 'function') {
+      await navigator.share({ title, text: 'Where I get my energy from:', url });
+      return;
+    }
+  } catch (e) {
+    if (e instanceof DOMException && e.name === 'AbortError') return;
+  }
+  try {
+    await navigator.clipboard.writeText(url);
+    shareBtn.textContent = 'Link copied ✓';
+  } catch {
+    prompt('Copy this link:', url);
+  }
+  window.setTimeout(() => (shareBtn.textContent = 'Share my energy'), 2200);
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// Geometry: you are the core in the middle; every source sits on a ring around it.
 
 let W = 0;
 let H = 0;
 let DPR = 1;
-let tall = false;
-let areaA = 0; // start of the area the columns or rows share (x in landscape, y on a tall screen)
-let areaB = 0;
-let base = 0; // where the jets start (y of the floor in landscape, x of the left edge on a tall screen)
-let maxLen = 0; // longest jet, pixels
-let slotMax = 0; // largest slot per source, pixels
+let cx = 0;
+let cy = 0;
+let ring = 0;
+let nodeScale = 1; // nodes shrink on small rings
+let labelSize = 13;
 
-function layout(): void {
-  W = window.innerWidth;
-  H = window.innerHeight;
+type Node = { id: number; x: number; y: number; tx: number; ty: number; angle: number; r: number; color: string; item: Item };
+let nodes: Node[] = [];
+const nodeById = new Map<number, Node>();
+
+function resize(): void {
+  const r = viz.getBoundingClientRect();
+  W = r.width;
+  H = r.height;
   DPR = Math.min(2, window.devicePixelRatio || 1);
-  tall = H > W * 1.1;
-  document.body.classList.toggle('tall', tall);
-  for (const c of [bg, fx, ui]) {
+  for (const c of [fx, ui]) {
     c.width = Math.round(W * DPR);
     c.height = Math.round(H * DPR);
   }
-  const sr = strip.getBoundingClientRect();
-  stripCanvas.width = Math.round(sr.width * DPR);
-  stripCanvas.height = Math.round(sr.height * DPR);
-  const tl = $<HTMLDivElement>('#timeline').getBoundingClientRect();
-  const hb = header.getBoundingClientRect();
-  if (tall) {
-    const cb = clock.getBoundingClientRect();
-    areaA = Math.max(hb.bottom, cb.bottom) + 34;
-    areaB = tl.top - 16;
-    base = 16;
-    maxLen = W - 16 - 96;
-    slotMax = 66;
-  } else {
-    areaA = Math.max(40, W * 0.07);
-    areaB = W - Math.max(40, W * 0.07);
-    base = tl.top - 56;
-    // The biggest jet stands at the left, under the title: its label must clear the title.
-    maxLen = base - Math.max(hb.bottom + 72, H * 0.3);
-    slotMax = 150;
-  }
-  drawBackground();
-  drawStrip();
-  resetParticles();
-}
-
-function drawBackground(): void {
-  const c = bgc;
-  c.setTransform(DPR, 0, 0, DPR, 0, 0);
-  const g = c.createRadialGradient(W * 0.5, H * 0.85, 0, W * 0.5, H * 0.85, Math.max(W, H) * 0.9);
-  g.addColorStop(0, '#11142b');
-  g.addColorStop(1, '#03040a');
-  c.fillStyle = g;
-  c.fillRect(0, 0, W, H);
-  let seed = 11;
-  const rand = (): number => {
-    seed = (seed * 16807) % 2147483647;
-    return seed / 2147483647;
-  };
-  for (let i = 0; i < 240; i++) {
-    c.fillStyle = `rgba(200,210,255,${(rand() * 0.5 + 0.08) * 0.6})`;
-    c.beginPath();
-    c.arc(rand() * W, rand() * H, rand() * 1.1 + 0.2, 0, Math.PI * 2);
-    c.fill();
-  }
-}
-
-/** The whole river of 225 years, small, as the timeline. */
-function drawStrip(): void {
-  const c = stc;
-  const w = stripCanvas.width / DPR;
-  const h = stripCanvas.height / DPR;
-  c.setTransform(DPR, 0, 0, DPR, 0, 0);
-  c.clearRect(0, 0, w, h);
-  const mid = h / 2;
-  const scale = (h * 0.9) / MAX_TOTAL;
-  c.globalCompositeOperation = 'lighter';
-  for (let s = 0; s < NS; s++) {
-    c.fillStyle = hexA(SOURCES[s]!.color, 0.55);
-    c.beginPath();
-    for (let y = 0; y <= SPAN; y++) {
-      let under = 0;
-      for (let k = 0; k < s; k++) under += YEARS[y]![k]!;
-      const x = (y / SPAN) * w;
-      const py = mid + (TOTALS[y]! / 2 - under) * scale;
-      if (y === 0) c.moveTo(x, py);
-      else c.lineTo(x, py);
-    }
-    for (let y = SPAN; y >= 0; y--) {
-      let under = 0;
-      for (let k = 0; k <= s; k++) under += YEARS[y]![k]!;
-      c.lineTo((y / SPAN) * w, mid + (TOTALS[y]! / 2 - under) * scale);
-    }
-    c.closePath();
-    c.fill();
-  }
-  c.globalCompositeOperation = 'source-over';
-  c.font = `500 10px 'Inter Tight', system-ui, sans-serif`;
-  c.fillStyle = 'rgba(170,178,220,0.7)';
-  c.textBaseline = 'top';
-  for (const y of [1800, 1850, 1900, 1950, 2000]) {
-    const x = ((y - FIRST_YEAR) / SPAN) * w;
-    c.textAlign = y === 1800 ? 'left' : 'center';
-    c.fillText(String(y), x + (y === 1800 ? 2 : 0), 2);
-  }
-}
-
-// ---------------------------------------------------------------------------------------------------------------
-// Race state.
-
-let t = FIRST_YEAR; // current year, fractional
-let playing = true;
-let axisMax = 1; // terawatts at the top of the jets, eased so the zoom-out is smooth
-let logScale = false;
-let logMix = 0; // 0 linear, 1 logarithmic, eased between
-const DECADES = 4; // a logarithmic scale shows four powers of ten below the top
-
-/** Length of a jet of v terawatts, as a share of the longest. */
-const share = (v: number): number => {
-  const lin = v / axisMax;
-  if (logMix <= 0) return lin;
-  const lg = v > 0 ? Math.max(0, 1 + Math.log10(v / axisMax) / DECADES) : 0;
-  return lin + (lg - lin) * logMix;
-};
-const pos = new Float32Array(NS).fill(-1); // shown slot of each source, eased toward its rank
-const alive = new Float32Array(NS); // 0 to 1, fades a source in when it joins
-const val = new Float32Array(NS);
-let active = 1; // sources in the race now, eased, for the slot size
-let rankOf = new Int8Array(NS);
-
-function updateRace(dt: number, snap: boolean): void {
-  let n = 0;
-  let top = 0;
-  for (let s = 0; s < NS; s++) {
-    val[s] = valueAt(s, t);
-    top = Math.max(top, val[s]!);
-  }
-  const order = SOURCES.map((_, s) => s).sort((a, b) => val[b]! - val[a]!);
-  rankOf = new Int8Array(NS);
-  order.forEach((s, i) => {
-    rankOf[s] = i;
-    if (val[s]! > 0) n++;
-  });
-  const k = snap ? 1 : 1 - Math.exp(-dt * 7);
-  for (let s = 0; s < NS; s++) {
-    const on = val[s]! > 0 ? 1 : 0;
-    if (pos[s]! < 0 || snap) pos[s] = rankOf[s]!;
-    else pos[s] = pos[s]! + (rankOf[s]! - pos[s]!) * k;
-    alive[s] = snap ? on : alive[s]! + (on - alive[s]!) * (1 - Math.exp(-dt * 4));
-  }
-  active = snap ? n : active + (n - active) * (1 - Math.exp(-dt * 3));
-  const lt = logScale ? 1 : 0;
-  logMix = snap ? lt : logMix + (lt - logMix) * (1 - Math.exp(-dt * 4));
-  if (Math.abs(logMix - lt) < 0.001) logMix = lt;
-  const target = top * 1.08;
-  axisMax = snap ? target : axisMax + (target - axisMax) * (1 - Math.exp(-dt * 3));
-}
-
-type Geo = { a: number; len: number; thick: number; slot: number };
-const geo: Geo[] = SOURCES.map(() => ({ a: 0, len: 0, thick: 0, slot: 0 }));
-
-/** Where each jet is now: its centre across the slots, its length and thickness. */
-function updateGeometry(): void {
-  const slot = Math.min(slotMax, (areaB - areaA) / Math.max(1, active));
-  const group = slot * Math.max(1, active);
-  const start = tall ? areaA : (areaA + areaB) / 2 - group / 2;
-  for (let s = 0; s < NS; s++) {
-    const g = geo[s]!;
-    g.slot = slot;
-    g.a = start + (pos[s]! + 0.5) * slot;
-    g.len = share(val[s]!) * maxLen;
-    g.thick = tall ? Math.min(26, slot * 0.42) : Math.min(64, slot * 0.46);
-  }
-}
-
-/** Screen point at distance d along jet s and offset o (-0.5 to 0.5) across it. */
-function jetPoint(s: number, d: number, o: number, out: { x: number; y: number }): void {
-  const g = geo[s]!;
-  if (tall) {
-    out.x = base + d;
-    out.y = g.a + o * g.thick;
-  } else {
-    out.x = g.a + o * g.thick;
-    out.y = base - d;
-  }
-}
-
-// ---------------------------------------------------------------------------------------------------------------
-// Jet particles: grains of light that run from the floor to the tip of their source's jet.
-
-let N = 0;
-let ps = new Uint8Array(0);
-let pd = new Float32Array(0); // distance along the jet, as a share of its length
-let po = new Float32Array(0); // offset across it
-let pv = new Float32Array(0); // speed, pixels per second
-let pph = new Float32Array(0); // phase of the flicker, and the grain's dither between brightness steps
-let px = new Float32Array(0);
-let py = new Float32Array(0);
-const tmp = { x: 0, y: 0 };
-
-function resetParticles(): void {
-  N = Math.round(Math.min(5000, Math.max(1600, (W * H) / 260)));
-  ps = new Uint8Array(N);
-  pd = new Float32Array(N);
-  po = new Float32Array(N);
-  pv = new Float32Array(N);
-  pph = new Float32Array(N);
-  px = new Float32Array(N);
-  py = new Float32Array(N);
-  updateRace(0, true);
-  updateGeometry();
-  for (let i = 0; i < N; i++) {
-    spawn(i);
-    pd[i] = Math.random();
-    jetPoint(ps[i]!, pd[i]! * geo[ps[i]!]!.len, po[i]!, tmp);
-    px[i] = tmp.x;
-    py[i] = tmp.y;
+  const head = $<HTMLElement>('#viz header').getBoundingClientRect();
+  const top = head.bottom - r.top + 10;
+  cx = W / 2;
+  cy = top + (H - top) / 2;
+  const small = W < 560;
+  ring = Math.max(90, Math.min(W * 0.5 - (small ? 50 : 80), (H - top) * 0.5 - (small ? 50 : 66)));
+  nodeScale = Math.max(0.55, Math.min(1, ring / 230));
+  labelSize = small ? 12 : 13;
+  layoutNodes();
+  for (const n of nodes) {
+    n.x = n.tx;
+    n.y = n.ty;
   }
   fxc.setTransform(1, 0, 0, 1, 0, 0);
   fxc.clearRect(0, 0, fx.width, fx.height);
 }
 
-const weight = new Float32Array(NS);
+/** Charges around the top of the ring, drains around the bottom, each group centred on its half. */
+function layoutNodes(): void {
+  const old = new Map(nodes.map((n) => [n.id, n]));
+  const charges = state.items.filter((i) => i.kind === 'charge');
+  const drains = state.items.filter((i) => i.kind === 'drain');
+  const place = (list: Item[], centre: number, span: number): Node[] =>
+    list.map((it, k) => {
+      const n = list.length;
+      const step = n > 1 ? Math.min(span / (n - 1), Math.PI / 4) : 0;
+      const angle = centre + (k - (n - 1) / 2) * step;
+      const rr = ring * (it.kind === 'drain' ? 0.9 : 1);
+      const tx = cx + Math.cos(angle) * rr;
+      const ty = cy + Math.sin(angle) * rr;
+      const prev = old.get(it.id);
+      return {
+        id: it.id,
+        x: prev ? prev.x : cx + (tx - cx) * 0.25,
+        y: prev ? prev.y : cy + (ty - cy) * 0.25,
+        tx,
+        ty,
+        angle,
+        r: prev ? prev.r : 4,
+        color: colorOf(it),
+        item: it,
+      };
+    });
+  const cSpan = drains.length ? Math.PI * 1.05 : Math.PI * 1.7;
+  const dSpan = charges.length ? Math.PI * 0.56 : Math.PI * 1.7;
+  nodes = [...place(charges, -Math.PI / 2, cSpan), ...place(drains, Math.PI / 2, dSpan)];
+  nodeById.clear();
+  for (const n of nodes) nodeById.set(n.id, n);
+}
+
+/** Point on the stream of node n at s (0 at the node, 1 at the core), offset o across it. Streams swirl in. */
+function streamPoint(n: Node, s: number, o: number, out: { x: number; y: number }): void {
+  const dx = n.x - cx;
+  const dy = n.y - cy;
+  const swirl = n.item.kind === 'charge' ? 0.55 : -0.45;
+  const c = Math.cos(swirl);
+  const sn = Math.sin(swirl);
+  const mx = cx + (dx * c - dy * sn) * 0.55;
+  const my = cy + (dx * sn + dy * c) * 0.55;
+  const u = 1 - s;
+  const x = u * u * n.x + 2 * u * s * mx + s * s * cx;
+  const y = u * u * n.y + 2 * u * s * my + s * s * cy;
+  // Across the stream: the normal of the curve.
+  const tx = 2 * u * (mx - n.x) + 2 * s * (cx - mx);
+  const ty = 2 * u * (my - n.y) + 2 * s * (cy - my);
+  const len = Math.hypot(tx, ty) || 1;
+  out.x = x - (ty / len) * o;
+  out.y = y + (tx / len) * o;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Particles.
+
+const N = 2600;
+const pn = new Int32Array(N).fill(-1); // node id
+const ps = new Float32Array(N); // 0 at the node, 1 at the core
+const po = new Float32Array(N); // offset across, -0.5 to 0.5
+const pv = new Float32Array(N); // speed
+const px = new Float32Array(N);
+const py = new Float32Array(N);
+const pj = new Float32Array(N); // dither between brightness steps, and phase of the wobble
+const tmp = { x: 0, y: 0 };
+
+const weightOf = (n: Node): number => n.item.value * n.item.value + 0.5;
 
 function spawn(i: number): void {
+  if (nodes.length === 0) {
+    pn[i] = -1;
+    return;
+  }
   let sum = 0;
-  for (let s = 0; s < NS; s++) {
-    const g = geo[s]!;
-    weight[s] = val[s]! > 0 ? (g.len + 6) * (g.thick + 4) : 0;
-    sum += weight[s]!;
-  }
+  for (const n of nodes) sum += weightOf(n);
   let r = Math.random() * sum;
-  let s = 0;
-  while (s < NS - 1 && r > weight[s]!) {
-    r -= weight[s]!;
-    s++;
+  let pick = nodes[0]!;
+  for (const n of nodes) {
+    r -= weightOf(n);
+    if (r <= 0) {
+      pick = n;
+      break;
+    }
   }
-  ps[i] = s;
-  pd[i] = 0;
-  // More grains near the middle of the jet than at its edges.
+  pn[i] = pick.id;
+  ps[i] = pick.item.kind === 'charge' ? Math.random() * 0.15 : 0.82 + Math.random() * 0.1;
   po[i] = (Math.random() + Math.random() + Math.random()) / 3 - 0.5;
-  pv[i] = 90 + Math.random() * 170;
-  pph[i] = Math.random() * Math.PI * 2;
-  jetPoint(s, 0, po[i]!, tmp);
+  pv[i] = 0.18 + Math.random() * 0.22;
+  pj[i] = Math.random();
+  streamPoint(pick, ps[i]!, 0, tmp);
   px[i] = tmp.x;
   py[i] = tmp.y;
 }
 
-const LEVELS = 8;
-let clockTime = 0;
+type Spark = { x: number; y: number; vx: number; vy: number; life: number; max: number; color: string };
+const sparks: Spark[] = [];
 
-function drawJets(dt: number): void {
+function sparkAt(id: number, count: number): void {
+  const n = nodeById.get(id);
+  if (!n) return;
+  for (let i = 0; i < count; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const v = 60 + Math.random() * 240;
+    const life = 0.5 + Math.random() * 0.9;
+    sparks.push({ x: n.tx, y: n.ty, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life, max: life, color: n.color });
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Drawing.
+
+const LEVELS = 6;
+let clock = 0;
+let corePulse = 0;
+
+function totals(): { charge: number; battery: number } {
+  let charge = 0;
+  let drain = 0;
+  for (const it of state.items) {
+    if (it.kind === 'charge') charge += it.value;
+    else drain += it.value;
+  }
+  const battery = charge + drain > 0 ? Math.round((charge / (charge + drain)) * 100) : 50;
+  return { charge, battery };
+}
+
+function drawParticles(dt: number): void {
   const c = fxc;
   c.setTransform(DPR, 0, 0, DPR, 0, 0);
   c.globalCompositeOperation = 'destination-out';
-  c.fillStyle = `rgba(0,0,0,${Math.min(1, dt * 10)})`;
+  c.fillStyle = `rgba(0,0,0,${Math.min(1, dt * 9)})`;
   c.fillRect(0, 0, W, H);
   c.globalCompositeOperation = 'lighter';
   c.lineCap = 'round';
-
-  const paths: Path2D[] = [];
-  for (let k = 0; k < NS * LEVELS; k++) paths.push(new Path2D());
-
+  const paths = new Map<string, Path2D>();
   for (let i = 0; i < N; i++) {
+    let n = nodeById.get(pn[i]!);
+    if (!n) {
+      spawn(i);
+      n = nodeById.get(pn[i]!);
+      if (!n) continue;
+    }
+    const charging = n.item.kind === 'charge';
+    // Charges speed up as they fall into the core; drains slow down as they leave it.
     const s = ps[i]!;
-    const g = geo[s]!;
-    const len = Math.max(2, g.len);
-    pd[i] = pd[i]! + (pv[i]! * dt) / len;
-    if (pd[i]! >= 1 || val[s]! <= 0) {
+    const speed = pv[i]! * (0.6 + (n.item.value / 10) * 0.8) * (charging ? 0.5 + s * 1.2 : 0.5 + (1 - s) * 0.9);
+    ps[i] = s + (charging ? 1 : -1) * speed * dt;
+    const done = charging ? ps[i]! >= 0.97 : ps[i]! <= 0.03;
+    if (done || n.item.value === 0) {
+      if (done && charging) corePulse += 0.004 * n.item.value;
       spawn(i);
       continue;
     }
-    const d = pd[i]!;
-    // Flames: grains sway and the jet narrows toward its tip.
-    const sway = Math.sin(clockTime * 5 + pph[i]! + d * 6) * 0.08 * d;
-    jetPoint(s, d * len, po[i]! * (1 - 0.45 * d * d) + sway, tmp);
-    const fadeIn = Math.min(1, d * 8);
-    const bright = fadeIn * fadeIn * (3 - 2 * fadeIn) * (1 - d * 0.5) * alive[s]!;
-    // Each grain rounds its brightness at its own point, so the steps leave no seams across the jet.
-    const level = Math.min(LEVELS - 1, Math.floor(bright * (LEVELS - 1) + ((pph[i]! * 7.3) % 1)));
-    const path = paths[s * LEVELS + level]!;
-    path.moveTo(px[i]!, py[i]!);
-    path.lineTo(tmp.x, tmp.y);
+    const width = (6 + n.item.value * 3.2) * nodeScale * (charging ? 1 - ps[i]! * 0.7 : 1 - ps[i]! * 0.5);
+    const wob = Math.sin(clock * 3 + pj[i]! * 20 + ps[i]! * 8) * 2;
+    streamPoint(n, ps[i]!, po[i]! * width + wob, tmp);
+    const fade = charging ? Math.min(1, ps[i]! * 6) : Math.min(1, (1 - ps[i]!) * 5) * Math.min(1, ps[i]! * 4);
+    const bright = fade * (charging ? 1 : 0.55);
+    const level = Math.min(LEVELS - 1, Math.floor(bright * (LEVELS - 1) + pj[i]!));
+    const key = `${n.color}|${level}`;
+    let p = paths.get(key);
+    if (!p) paths.set(key, (p = new Path2D()));
+    p.moveTo(px[i]!, py[i]!);
+    p.lineTo(tmp.x, tmp.y);
     px[i] = tmp.x;
     py[i] = tmp.y;
   }
-
-  const width = Math.max(1.2, Math.min(2.4, Math.min(W, H) / 380));
-  for (let s = 0; s < NS; s++) {
-    const col = SOURCES[s]!.color;
-    for (let l = 0; l < LEVELS; l++) {
-      c.strokeStyle = hexA(col, ((l + 0.5) / LEVELS) * 0.85);
-      c.lineWidth = width * 1.2;
-      c.stroke(paths[s * LEVELS + l]!);
-    }
+  const lw = Math.max(1.2, Math.min(2.2, Math.min(W, H) / 380));
+  for (const [key, p] of paths) {
+    const [col, lv] = key.split('|');
+    c.strokeStyle = hexA(col!, ((Number(lv) + 0.5) / LEVELS) * 0.85);
+    c.lineWidth = lw;
+    c.stroke(p);
   }
-
-  // Sparks from overtakes and newcomers.
   for (let i = sparks.length - 1; i >= 0; i--) {
     const p = sparks[i]!;
     p.life -= dt;
@@ -486,13 +554,12 @@ function drawJets(dt: number): void {
     }
     const ox = p.x;
     const oy = p.y;
-    p.vx *= Math.exp(-dt * 2.2);
-    p.vy *= Math.exp(-dt * 2.2);
-    p.vy += (tall ? 0 : 40) * dt;
+    p.vx *= Math.exp(-dt * 2.4);
+    p.vy *= Math.exp(-dt * 2.4);
     p.x += p.vx * dt;
     p.y += p.vy * dt;
-    c.strokeStyle = hexA(p.color, Math.min(1, p.life / p.max) * 0.95);
-    c.lineWidth = width * 1.4;
+    c.strokeStyle = hexA(p.color, (p.life / p.max) * 0.95);
+    c.lineWidth = lw * 1.4;
     c.beginPath();
     c.moveTo(ox, oy);
     c.lineTo(p.x, p.y);
@@ -500,354 +567,161 @@ function drawJets(dt: number): void {
   }
 }
 
-type Spark = { x: number; y: number; vx: number; vy: number; life: number; max: number; color: string };
-const sparks: Spark[] = [];
-type Ring = { x: number; y: number; r: number; life: number; color: string };
-const rings: Ring[] = [];
+function drawCore(): void {
+  const u = uic;
+  const { charge, battery } = totals();
+  const fill = battery / 100;
+  const beat = 1 + Math.sin(clock * 2.4) * 0.03 + Math.min(0.12, corePulse);
+  const coreR = (Math.min(ring * 0.34, 30 + Math.sqrt(charge) * 5) + 6) * beat;
+  // Warm and bright when charged, red and dim when drained.
+  const hot = fill >= 0.5 ? '#ffd27a' : '#ff6a5a';
+  u.globalCompositeOperation = 'lighter';
+  const halo = u.createRadialGradient(cx, cy, coreR * 0.2, cx, cy, coreR * 3.2);
+  halo.addColorStop(0, hexA(hot, 0.35 * (0.4 + fill)));
+  halo.addColorStop(1, hexA(hot, 0));
+  u.fillStyle = halo;
+  u.fillRect(cx - coreR * 3.2, cy - coreR * 3.2, coreR * 6.4, coreR * 6.4);
+  u.globalCompositeOperation = 'source-over';
+  const body = u.createRadialGradient(cx - coreR * 0.3, cy - coreR * 0.35, coreR * 0.1, cx, cy, coreR);
+  body.addColorStop(0, '#ffffff');
+  body.addColorStop(0.35, hexA(hot, 0.95));
+  body.addColorStop(1, hexA(fill >= 0.5 ? '#ff8a3d' : '#7a1f3d', 0.95));
+  u.fillStyle = body;
+  u.beginPath();
+  u.arc(cx, cy, coreR, 0, Math.PI * 2);
+  u.fill();
+  // The battery ring around the core.
+  u.lineWidth = 3;
+  u.strokeStyle = 'rgba(255,255,255,0.14)';
+  u.beginPath();
+  u.arc(cx, cy, coreR + 9, 0, Math.PI * 2);
+  u.stroke();
+  const ringColor = fill >= 0.5 ? '#ffe08a' : '#ff6a5a';
+  u.strokeStyle = ringColor;
+  u.shadowColor = ringColor;
+  u.shadowBlur = 12;
+  u.beginPath();
+  u.arc(cx, cy, coreR + 9, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * fill);
+  u.stroke();
+  u.shadowBlur = 0;
+  u.fillStyle = '#1a0d05';
+  u.textAlign = 'center';
+  u.textBaseline = 'middle';
+  u.font = `600 ${Math.round(coreR * 0.6)}px 'Inter Tight', system-ui, sans-serif`;
+  u.fillText(`${battery}%`, cx, cy - coreR * 0.08);
+  u.font = `700 ${Math.max(9, Math.round(coreR * 0.19))}px 'Inter Tight', system-ui, sans-serif`;
+  u.fillStyle = 'rgba(26,13,5,0.7)';
+  u.fillText(fill >= 0.5 ? 'CHARGED' : 'DRAINED', cx, cy + coreR * 0.42);
+}
 
-function burst(s: number, big: boolean): void {
-  const g = geo[s]!;
-  jetPoint(s, g.len, 0, tmp);
-  const color = SOURCES[s]!.color;
-  const count = big ? 160 : 60;
-  for (let i = 0; i < count; i++) {
-    const a = Math.random() * Math.PI * 2;
-    const v = (big ? 160 : 90) + Math.random() * (big ? 360 : 160);
-    const life = 0.6 + Math.random() * 1.1;
-    sparks.push({ x: tmp.x, y: tmp.y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life, max: life, color });
+function drawNodes(): void {
+  const u = uic;
+  for (const n of nodes) {
+    u.globalCompositeOperation = 'lighter';
+    const g = u.createRadialGradient(n.x, n.y, 0, n.x, n.y, n.r * 2.2);
+    g.addColorStop(0, hexA(n.color, n.item.kind === 'charge' ? 0.5 : 0.3));
+    g.addColorStop(1, hexA(n.color, 0));
+    u.fillStyle = g;
+    u.fillRect(n.x - n.r * 2.2, n.y - n.r * 2.2, n.r * 4.4, n.r * 4.4);
+    u.globalCompositeOperation = 'source-over';
+    u.fillStyle = 'rgba(10,12,26,0.85)';
+    u.strokeStyle = hexA(n.color, 0.9);
+    u.lineWidth = 2;
+    u.beginPath();
+    u.arc(n.x, n.y, n.r, 0, Math.PI * 2);
+    u.fill();
+    u.stroke();
+    u.font = `${Math.round(n.r * 1.05)}px 'Apple Color Emoji','Segoe UI Emoji','Noto Color Emoji',sans-serif`;
+    u.textAlign = 'center';
+    u.textBaseline = 'middle';
+    u.fillText(n.item.emoji, n.x, n.y + n.r * 0.06);
+    // Name and value outside the ring.
+    // On small screens labels sit under or over their node, where there is room; elsewhere outside the ring.
+    const small = W < 560;
+    const ax = small ? 0 : Math.cos(n.angle);
+    const ay = small ? (Math.sin(n.angle) < -0.2 ? -1 : 1) : Math.sin(n.angle);
+    let lx = n.x + ax * (n.r + 8);
+    const ly = n.y + ay * (n.r + (small ? 4 : 8));
+    u.textAlign = ax > 0.35 ? 'left' : ax < -0.35 ? 'right' : 'center';
+    const base: CanvasTextBaseline = ay > 0.35 ? 'top' : ay < -0.35 ? 'bottom' : 'middle';
+    u.textBaseline = base;
+    u.font = `600 ${labelSize}px 'Inter Tight', system-ui, sans-serif`;
+    // Keep the label on screen.
+    const tw = u.measureText(n.item.label || '…').width;
+    const left = u.textAlign === 'left' ? lx : u.textAlign === 'right' ? lx - tw : lx - tw / 2;
+    if (left < 6) lx += 6 - left;
+    if (left + tw > W - 6) lx -= left + tw - (W - 6);
+    u.fillStyle = n.item.kind === 'charge' ? '#f4f1ff' : '#b8bbd8';
+    const nameY = base === 'bottom' ? ly - labelSize - 1 : ly;
+    u.fillText(n.item.label || '…', lx, nameY);
+    u.font = `600 ${labelSize - 2}px 'Inter Tight', system-ui, sans-serif`;
+    u.fillStyle = hexA(n.color, 0.95);
+    const valueY = base === 'bottom' ? ly : ly + labelSize + 2;
+    u.fillText(`${n.item.kind === 'charge' ? '+' : '−'}${n.item.value}`, lx, valueY);
   }
-  rings.push({ x: tmp.x, y: tmp.y, r: 0, life: 1, color });
-  if (big) rings.push({ x: tmp.x, y: tmp.y, r: 0, life: 1.3, color: '#ffffff' });
+}
+
+function frame(dt: number): void {
+  clock += dt;
+  // Nodes glide to their places and grow with their value.
+  const k = 1 - Math.exp(-dt * 6);
+  for (const n of nodes) {
+    n.x += (n.tx - n.x) * k;
+    n.y += (n.ty - n.y) * k;
+    n.r += ((12 + n.item.value * 2.1) * nodeScale - n.r) * k;
+    n.color = colorOf(n.item);
+  }
+  drawParticles(dt);
+  uic.setTransform(DPR, 0, 0, DPR, 0, 0);
+  uic.clearRect(0, 0, W, H);
+  corePulse *= Math.exp(-dt * 3);
+  drawCore();
+  drawNodes();
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Labels, gridlines, tips: redrawn on the top layer every frame.
+// Start.
 
-const nice = (v: number): number => {
-  const p = Math.pow(10, Math.floor(Math.log10(v)));
-  const m = v / p;
-  return (m < 1.5 ? 1 : m < 3.5 ? 2 : m < 7.5 ? 5 : 10) * p;
-};
-const fmtTW = (v: number): string =>
-  v >= 10 ? v.toFixed(1) : v >= 0.01 ? v.toFixed(2) : v >= 0.001 ? v.toFixed(3) : '<0.001';
-const fmtPct = (v: number): string => (v >= 10 ? `${v.toFixed(0)}%` : v >= 0.1 ? `${v.toFixed(1)}%` : '<0.1%');
-
-function drawUI(dt: number): void {
-  const c = uic;
-  c.setTransform(DPR, 0, 0, DPR, 0, 0);
-  c.clearRect(0, 0, W, H);
-  const tot = totalAt(t);
-
-  // Gridlines, which slide as the axis zooms out.
-  const lines: number[] = [];
-  if (logMix < 1) {
-    const step = nice(axisMax / 4);
-    for (let v = step; v < axisMax * 1.02; v += step) lines.push(v);
-  }
-  if (logMix > 0) {
-    for (let e = Math.ceil(Math.log10(axisMax) - DECADES); e <= Math.log10(axisMax); e++) lines.push(Math.pow(10, e));
-  }
-  c.font = `500 10.5px 'Inter Tight', system-ui, sans-serif`;
-  c.lineWidth = 1;
-  for (const v of lines) {
-    const d = share(v) * maxLen;
-    if (d < 8) continue;
-    const label = `${v >= 1 ? +v.toFixed(2) : +v.toPrecision(1)} TW`;
-    c.strokeStyle = 'rgba(170,180,230,0.10)';
-    c.fillStyle = 'rgba(170,180,230,0.55)';
-    c.beginPath();
-    if (tall) {
-      c.moveTo(base + d, areaA - 18);
-      c.lineTo(base + d, areaB);
-      c.textAlign = 'center';
-      c.textBaseline = 'bottom';
-      c.fillText(label, base + d, areaA - 20);
-    } else {
-      c.moveTo(areaA - 10, base - d);
-      c.lineTo(areaB + 10, base - d);
-      c.textAlign = 'left';
-      c.textBaseline = 'bottom';
-      c.fillText(label, areaA - 10, base - d - 3);
+function loadFromHash(): void {
+  const s = fromHash(location.hash);
+  if (s) {
+    state = s;
+    let mine = false;
+    try {
+      mine = sessionStorage.getItem('mine') === location.hash;
+    } catch {
+      mine = false;
     }
-    c.stroke();
+    const n = s.name.trim();
+    sharedText.textContent = n ? `This is ${n}'s energy.` : 'Someone shared their energy with you.';
+    shared.hidden = mine;
   }
-  // The floor.
-  c.strokeStyle = 'rgba(200,210,255,0.25)';
-  c.beginPath();
-  if (tall) {
-    c.moveTo(base, areaA - 10);
-    c.lineTo(base, areaB);
-  } else {
-    c.moveTo(areaA - 10, base);
-    c.lineTo(areaB + 10, base);
-  }
-  c.stroke();
-
-  // Shock rings.
-  c.globalCompositeOperation = 'lighter';
-  for (let i = rings.length - 1; i >= 0; i--) {
-    const r = rings[i]!;
-    r.life -= dt * 0.9;
-    r.r += dt * 260;
-    if (r.life <= 0) {
-      rings.splice(i, 1);
-      continue;
-    }
-    c.strokeStyle = hexA(r.color, r.life * 0.7);
-    c.lineWidth = 2.5 * r.life + 0.5;
-    c.beginPath();
-    c.arc(r.x, r.y, r.r, 0, Math.PI * 2);
-    c.stroke();
-  }
-
-  // Tips and labels.
-  for (let s = 0; s < NS; s++) {
-    const al = alive[s]!;
-    if (al < 0.01) continue;
-    const g = geo[s]!;
-    const src = SOURCES[s]!;
-    jetPoint(s, g.len, 0, tmp);
-    const r = Math.max(10, g.thick * 0.9);
-    const glow = c.createRadialGradient(tmp.x, tmp.y, 0, tmp.x, tmp.y, r);
-    glow.addColorStop(0, hexA('#ffffff', 0.55 * al));
-    glow.addColorStop(0.25, hexA(src.color, 0.45 * al));
-    glow.addColorStop(1, hexA(src.color, 0));
-    c.fillStyle = glow;
-    c.fillRect(tmp.x - r, tmp.y - r, r * 2, r * 2);
-  }
-  c.globalCompositeOperation = 'source-over';
-  for (let s = 0; s < NS; s++) {
-    const al = alive[s]!;
-    if (al < 0.01) continue;
-    const g = geo[s]!;
-    const src = SOURCES[s]!;
-    const v = val[s]!;
-    const pct = fmtPct((v / tot) * 100);
-    c.globalAlpha = al;
-    if (tall) {
-      // Name above the row, value after the tip.
-      c.textAlign = 'left';
-      c.textBaseline = 'bottom';
-      c.font = `600 12.5px 'Inter Tight', system-ui, sans-serif`;
-      c.fillStyle = src.color;
-      c.fillText(src.name, base, g.a - g.thick / 2 - 3);
-      c.font = `600 12px 'Inter Tight', system-ui, sans-serif`;
-      c.fillStyle = '#eef0ff';
-      c.textBaseline = 'middle';
-      const lx = base + g.len + 10;
-      c.fillText(`${fmtTW(v)}`, lx, g.a - 6);
-      c.font = `500 10.5px 'Inter Tight', system-ui, sans-serif`;
-      c.fillStyle = 'rgba(190,196,230,0.75)';
-      c.fillText(pct, lx, g.a + 8);
-    } else {
-      const fs = Math.max(11, Math.min(14, g.slot / 9));
-      c.textAlign = 'center';
-      c.textBaseline = 'top';
-      c.font = `600 ${fs}px 'Inter Tight', system-ui, sans-serif`;
-      c.fillStyle = src.color;
-      wrapName(src.name, g.a, base + 12, g.slot - 6, fs + 2);
-      jetPoint(s, g.len, 0, tmp);
-      c.textBaseline = 'bottom';
-      c.font = `600 ${fs + 2}px 'Inter Tight', system-ui, sans-serif`;
-      c.fillStyle = '#eef0ff';
-      c.fillText(`${fmtTW(v)} TW`, g.a, tmp.y - Math.max(12, g.thick * 0.5) - fs - 2);
-      c.font = `500 ${fs - 1}px 'Inter Tight', system-ui, sans-serif`;
-      c.fillStyle = 'rgba(190,196,230,0.75)';
-      c.fillText(pct, g.a, tmp.y - Math.max(12, g.thick * 0.5));
-    }
-  }
-  c.globalAlpha = 1;
+  renderEditor();
+  changed(false, false);
+  resize();
 }
 
-/** Name under a column, on two lines if the slot is narrow. */
-function wrapName(name: string, x: number, y: number, maxW: number, lh: number): void {
-  const c = uic;
-  if (c.measureText(name).width <= maxW) {
-    c.fillText(name, x, y);
-    return;
-  }
-  const words = name.split(' ');
-  let line = '';
-  let yy = y;
-  for (const w of words) {
-    const next = line ? `${line} ${w}` : w;
-    if (c.measureText(next).width > maxW && line) {
-      c.fillText(line, x, yy);
-      yy += lh;
-      line = w;
-    } else line = next;
-  }
-  c.fillText(line, x, yy);
-}
-
-// ---------------------------------------------------------------------------------------------------------------
-// Clock, captions and timeline.
-
-let shownYear = -1;
-function updateClock(): void {
-  const y = Math.floor(t + 1e-6);
-  const tot = totalAt(t);
-  if (y !== shownYear) {
-    shownYear = y;
-    cYear.textContent = String(y);
-  }
-  cTotal.innerHTML = `<strong>${fmtTW(tot)}</strong> TW`;
-  const bulbs = tot * 10;
-  cBulbs.textContent = `≈ ${bulbs >= 10 ? Math.round(bulbs) : bulbs.toFixed(1)} billion 100-W bulbs, never off`;
-  stripHead.style.left = `${((t - FIRST_YEAR) / SPAN) * 100}%`;
-}
-
-let captionTimer = 0;
-function showCaption(e: RaceEvent): void {
-  capTitle.textContent = e.kind === 'finale' ? e.title : `${e.year} · ${e.title}`;
-  capTitle.style.color = e.color;
-  capText.textContent = e.text;
-  caption.classList.remove('on');
-  void caption.offsetWidth;
-  caption.classList.add('on');
-  window.clearTimeout(captionTimer);
-  if (e.kind !== 'finale') captionTimer = window.setTimeout(() => caption.classList.remove('on'), e.slow ? 3400 : 2400);
-}
-
-let nextEvent = 0;
-function seekEvents(): void {
-  nextEvent = EVENTS.findIndex((e) => e.year > t);
-  if (nextEvent < 0) nextEvent = EVENTS.length;
-}
-
-/** Years per second: brisk through the quiet 1800s, slower once the modern fuels arrive. */
-function pace(year: number): number {
-  const base = year < 1860 ? 13 : year < 1950 ? 6.5 : 2.4;
-  // Slow motion near the big moments.
-  let slow = 1;
-  for (let i = Math.max(0, nextEvent - 1); i < Math.min(EVENTS.length, nextEvent + 1); i++) {
-    const e = EVENTS[i]!;
-    if (!e.slow) continue;
-    const d = Math.abs(year - e.year);
-    slow = Math.min(slow, 0.18 + 0.82 * Math.min(1, d / 1.4));
-  }
-  return base * slow;
-}
-
-scaleBtn.addEventListener('click', () => {
-  logScale = !logScale;
-  scaleBtn.textContent = logScale ? 'Log' : 'Linear';
-  scaleBtn.classList.toggle('on', logScale);
+window.addEventListener('hashchange', () => {
+  const s = fromHash(location.hash);
+  if (s && toHash(s) !== toHash(state)) loadFromHash();
 });
-
-function setPlaying(on: boolean): void {
-  playing = on;
-  playBtn.textContent = on ? '❚❚' : t >= LAST_YEAR ? '↺' : '▶';
-  playBtn.setAttribute('aria-label', on ? 'Pause' : t >= LAST_YEAR ? 'Replay' : 'Play');
-}
-
-playBtn.addEventListener('click', () => {
-  if (!playing && t >= LAST_YEAR) {
-    t = FIRST_YEAR;
-    seekEvents();
-    caption.classList.remove('on');
-    updateRace(0, true);
-    resetParticles();
-  }
-  setPlaying(!playing);
-});
-
-function scrubTo(e: PointerEvent): void {
-  const r = strip.getBoundingClientRect();
-  t = FIRST_YEAR + Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)) * SPAN;
-  seekEvents();
-  caption.classList.remove('on');
-}
-strip.addEventListener('pointerdown', (e) => {
-  strip.setPointerCapture(e.pointerId);
-  setPlaying(false);
-  scrubTo(e);
-});
-strip.addEventListener('pointermove', (e) => {
-  if (strip.hasPointerCapture(e.pointerId)) scrubTo(e);
-});
-
-window.addEventListener('keydown', (e) => {
-  if (e.key === 'l' || e.key === 'L') {
-    scaleBtn.click();
-    return;
-  }
-  if (e.key === ' ') {
-    e.preventDefault();
-    playBtn.click();
-    return;
-  }
-  const step = e.shiftKey ? 10 : 1;
-  if (e.key === 'ArrowRight' || e.key === 'ArrowDown') t = Math.min(LAST_YEAR, Math.floor(t) + step);
-  else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') t = Math.max(FIRST_YEAR, Math.ceil(t) - step);
-  else return;
-  e.preventDefault();
-  setPlaying(false);
-  seekEvents();
-});
-
-// ---------------------------------------------------------------------------------------------------------------
-// Loop.
-
-let last = performance.now();
-
-function frame(now: number): void {
-  const dt = Math.min(0.05, (now - last) / 1000);
-  last = now;
-  clockTime += dt;
-
-  if (playing) {
-    t = Math.min(LAST_YEAR, t + pace(t) * dt);
-    while (nextEvent < EVENTS.length && EVENTS[nextEvent]!.year <= t + 1e-6) {
-      const e = EVENTS[nextEvent]!;
-      nextEvent++;
-      updateRace(0, false);
-      updateGeometry();
-      if (e.source >= 0) burst(e.source, e.kind === 'overtake' && e.slow);
-      if (e.kind === 'finale') window.setTimeout(() => showCaption(e), 2600);
-      else if (e.kind !== 'overtake' || e.slow) showCaption(e);
-    }
-    if (t >= LAST_YEAR) setPlaying(false);
-  }
-
-  updateRace(dt, false);
-  updateGeometry();
-  drawJets(dt);
-  drawUI(dt);
-  updateClock();
-  requestAnimationFrame(frame);
-}
 
 let resizeTimer = 0;
 window.addEventListener('resize', () => {
   window.clearTimeout(resizeTimer);
-  resizeTimer = window.setTimeout(layout, 120);
+  resizeTimer = window.setTimeout(resize, 100);
 });
 
-// For screenshots and tests: ?year=1964 opens paused on that year.
-{
-  const q = new URLSearchParams(location.search);
-  if (q.get('scale') === 'log') scaleBtn.click();
-  const y = Number(q.get('year'));
-  if (y >= FIRST_YEAR && y <= LAST_YEAR) {
-    t = y;
-    playing = false;
-  }
-  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches && !(y >= FIRST_YEAR)) {
-    t = LAST_YEAR;
-    playing = false;
-  }
+let last = 0;
+function loop(now: number): void {
+  const dt = last ? Math.min(0.05, (now - last) / 1000) : 0.016;
+  last = now;
+  frame(dt);
+  requestAnimationFrame(loop);
 }
 
 const start = (): void => {
-  seekEvents();
-  setPlaying(playing);
-  layout();
-  requestAnimationFrame((now) => {
-    last = now;
-    frame(now);
-  });
+  loadFromHash();
+  requestAnimationFrame(loop);
 };
-
-// Wait for the web fonts, so the first layout measures the real title. Give up waiting after a second.
 Promise.race([document.fonts.ready, new Promise((r) => setTimeout(r, 1000))]).then(start, start);
